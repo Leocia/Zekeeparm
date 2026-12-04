@@ -30,7 +30,7 @@ SDK 由 `third_party/reBotArm_control_py` 整理到 `zekeeparm_SDK`。功能启�
 
 ## 公共准备：只准备所选模块需要的工具
 
-1. 在项目根目录执行 `python3 -B tools/check_delivery.py`。桌面原始交付包另执行 `sha256sum -c MANIFEST.sha256`；GitHub 不含该快照清单。
+1. 从 [首次安装](../README.md#首次安装) 获取源码并验包。GitHub 或其他来源只要包含 `MANIFEST.sha256` 就先校验；失败时不要安装。
 2. 安装 `ros`、`vision`、`teleop`、`collect`、`models` 时，先按 [README](../README.md#首次安装)手动安装或复用 Miniforge/Miniconda。
 3. 在 `tools/environment.sh` 配置 `ZKEEP_MINIFORGE_DIR`。默认 `~/miniforge3`，已有安装可用 `conda info --base` 查路径。
 4. 在新终端运行安装，不同时加载其他 ROS 工作区。安装入口不执行 `conda init`，不修改全局 Conda 源。
@@ -41,6 +41,18 @@ SDK 由 `third_party/reBotArm_control_py` 整理到 `zekeeparm_SDK`。功能启�
 `ZKEEP_ROS_VENV` 可指定 ROS 环境安装目录；`ZKEEP_VISION_PYTHON` 可指定视觉环境解释器，安装器按其父目录安装。
 `EMBODIED_PYTHON`、`LEROBOT_PYTHON` 是运行时解释器覆盖；`collect`、`models` 仍分别安装到配置的 Conda 根目录下 `envs/embodied`、`envs/act`。
 不要用这些覆盖值指向尚未安装或版本不匹配的环境。
+
+### 空间与安装位置
+
+安装前检查项目、Conda 和临时下载目录所在的分区（若目标目录还不存在，检查它所在的父目录）：
+
+```bash
+df -h . "${ZKEEP_MINIFORGE_DIR:-$HOME}" "${TMPDIR:-/tmp}"
+```
+
+同一台 Ubuntu 22.04 验收虚拟机中，装完 ROS 和视觉后，保留下载缓存时系统盘总占用约 25 GiB（含系统）。独立遥操作环境实测约 8.5 GiB，另有约 4.3 GiB pip 下载缓存；解包时还需临时空间。以上不是容量上限，也不是通用最低要求。默认 pip 解析仍可能下载 PyTorch 的 CUDA 依赖，即使遥操作不需要显卡。
+
+空间不足时，先给所选模块安排足够大的 Linux 文件系统，虚拟机还要确认宿主分区有实际余量。只改缓存目录并不能解决安装目标盘满。若用独立盘安装遥操作，先把 Miniforge 安装在该盘，再仅在遥操作终端设置 `ZKEEP_MINIFORGE_DIR`；不要把这个变量全局指向独立盘，否则会影响原先的 ROS、视觉与其他 Conda 环境。需要分开放下载和临时文件时，在安装终端设置 `PIP_CACHE_DIR`、`TMPDIR`，确保目录已创建且可写。不要删除已有环境来挤空间。
 
 ### 环境与版本
 
@@ -76,18 +88,29 @@ ROS apt 源引导包固定为 1.3.0；依赖由 apt 清单安装，不执行 ros
 `zekeep_shadow` 包编译完成不代表已安装相机环境；视觉跟随仍需 `vision`。
 LLM 使用用户自己的 `ZKEEP_LLM_API_KEY` 和服务配置，不随包提供密钥；基础文本控制不要求视觉权重。
 
-安装器执行 `pip check`、SDK 导入/模型检查及 ROS 服务类型导入，不连接设备。
-手动验证只启动无硬件演示：
+安装器执行 `pip check`、SDK 导入/模型检查及 ROS 服务类型导入，不连接设备。手动冒烟测试：
 
 ```bash
 bash tools/env.sh ros python -B tools/check_sdk.py
 bash tools/env.sh ros ros2 launch zekeep_moveit_config demo.launch.py
-# 只启动网页及只读 AI 后端，不启动驱动或相机。
+```
+
+等待 MoveIt 显示 `You can start planning now!`。保留原终端，在另一终端从项目根目录执行：
+
+```bash
+bash tools/env.sh ros ros2 topic echo /zekeep_sim/joint_states --once
+bash tools/env.sh ros ros2 control list_controllers
+```
+
+收到仿真关节反馈，且 `joint_state_broadcaster`、`zekeep_controller`、`gripper_controller` 均为 `active`，才算基础仿真链路可用。无图形桌面时可给 demo 加 `use_rviz:=false` 验后台链路，但不能据此判定 RViz 通过。
+
+网页单独启动，既不启动机械臂驱动也不打开相机：
+
+```bash
 bash tools/env.sh ros ros2 launch zekeep_bringup web.launch.py
 ```
 
-网页地址 `http://127.0.0.1:3001`。真机启动与现场配置见 [驱动](../src/zekeepcontroller/README.md)、
-[MoveIt](../src/zekeep_moveit_config/README.md)、[网页](../src/zekeep_bringup/web/README.md)、[LLM](../src/zekeep_llm/README.md)。
+网页访问 `http://127.0.0.1:3001`。首页打开只代表 HTTP 正常；还要确认 rosbridge 在本机 9090 监听，且启动日志里的 rosapi 与 rosbridge 没有退出。若报缺 `netifaces` 或 `bson`，见下方 [网页通信启动失败](#网页通信启动失败)。真机启动与现场配置见 [驱动](../src/zekeepcontroller/README.md)、[MoveIt](../src/zekeep_moveit_config/README.md)、[网页](../src/zekeep_bringup/web/README.md)、[LLM](../src/zekeep_llm/README.md)。
 
 ## 2. 视觉、相机、SDK 与 YOLOE
 
@@ -175,19 +198,10 @@ ROS MuJoCo 安装 Python `mujoco==3.10.0` 并构建 `zekeep_sim`；
 
 ## 最小基准检查
 
-当前任务只运行源码交付和安装入口的基础检查，不做全量回归、训练或硬件测试。
-这里的“基准检查”检查安装入口与包结构，不是 GPU 吞吐量或运动性能测量。
+验收分两层：[原始源码校验](../README.md#1-获取并校验源码) 检查交付文件；安装脚本的自检检查对应环境。两者都不连接硬件。
 
-```bash
-python3 -B tools/check_delivery.py
-# 仅原始桌面交付包有此清单；安装或修改后不再适用。
-if [[ -f MANIFEST.sha256 ]]; then sha256sum -c MANIFEST.sha256; fi
-```
-
-`check_delivery.py` 检查 Python/Shell/JSON/XML 语法、ROS 包集合、空设备模板、禁带资源，
-以及安装入口帮助和非法模块退出行为；不下载依赖、不使用 GPU、不连接设备。
-各模块实际安装时仍执行已有的 `pip check` 和导入/模型自检，失败即停止，不跳过验证来报告成功。
-这不能代替目标新机的完整安装、GPU 推理、相机出帧或人工监督真机验收。
+`check_delivery.py` 检查 Python/Shell/JSON/XML 语法、ROS 包集合、空设备模板、禁带资源，以及安装入口帮助和非法模块退出行为；不下载依赖。
+ROS、视觉、遥操作各自的验收命令见上文。图形界面、网页的 ROS 通信、GPU 推理、相机出帧或真机运动不能用源码校验代替。不要跳过失败的自检来报告成功。
 
 ## 重跑、日志与权限
 
@@ -200,6 +214,20 @@ if [[ -f MANIFEST.sha256 ]]; then sha256sum -c MANIFEST.sha256; fi
 重新登录使串口组权限生效，相机按安装提示拔插。安装不会连接机械臂、使能电机或验证实际运动。
 ROS、独立 SDK、遥操作不得同时占用同一机械臂串口。保持交付包现场授权默认关闭；
 填写设备标识和安装成功均不代表已完成新现场标定。
+
+软件源若有 `Failed to fetch` 或无法解析域名，先用 `sudo apt-get -o APT::Update::Error-Mode=any update` 确认索引完整，修好网络或软件源再重跑；直接补装报缺失的单个包不能修复索引。
+
+### 网页通信启动失败
+
+干净 Ubuntu 22.04 上实测：网页首页可能返回 HTTP 200，但 rosapi 报缺 `netifaces`、rosbridge 报缺 `bson`。系统依赖已由 apt 安装时，原因是启动节点所用的 Conda Python 默认看不到系统的 `dist-packages`。
+
+只在遇到该问题时，停止之前的网页 launch，再在项目根目录临时执行：
+
+```bash
+bash tools/env.sh ros bash -c 'export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}/usr/lib/python3/dist-packages"; exec ros2 launch zekeep_bringup web.launch.py'
+```
+
+系统路径只追加到这条命令，不写入 `.bashrc`，避免混用其他环境。实测复测首页、URDF、网格、9090 WebSocket 与只读 `/rosapi/topics` 调用均成功；不代表 LLM 远程服务、相机或机械臂操作已通过。
 
 ## Qt 插件冲突与相机取帧超时
 

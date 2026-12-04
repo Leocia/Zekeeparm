@@ -5,34 +5,68 @@
 
 ## 首次安装
 
-在实际项目根目录，先校验收到的原始交付包：
+只做课堂 ROS / MoveIt 仿真时，装 `ros` 就够了。不用接机械臂或相机，也不用先装 NVIDIA 驱动、CUDA Toolkit 或 GraspNet。
+
+### 1. 获取并校验源码
+
+用 Ubuntu 22.04 x86_64，准备网络和 sudo 权限。从 GitHub 下载 ZIP 并解压，或用 Git（已安装 Git 时）：
 
 ```bash
-export ZKEEP_WS="$PWD"
-if [[ -f MANIFEST.sha256 ]]; then sha256sum -c MANIFEST.sha256; fi
-python3 -B tools/check_delivery.py
+git clone https://github.com/Leocia/Zekeeparm.git Zekeeparm_ws
+cd Zekeeparm_ws
 ```
 
-桌面交付包附带 `MANIFEST.sha256`；GitHub 源码不含此快照清单，运行 `check_delivery.py` 即可。
-清单只针对未安装、未填写设备配置的交付快照；修改或安装后产生差异是正常现象。
-
-先在安装脚本外手动准备 Conda。没有 Conda 时，从 [Miniforge 官方发布页](https://github.com/conda-forge/miniforge/releases/latest)
-下载 `Miniforge3-Linux-x86_64.sh` 及其同版本 `.sha256` 文件，在下载目录执行：
+如果用 ZIP，进入解压后直接包含 `setup.sh` 的目录。目录可以放在任意有足够空间的 Linux 文件系统，不要求放在主目录。下列项目命令都从这个目录执行。
 
 ```bash
-sha256sum -c Miniforge3-Linux-x86_64.sh.sha256
-bash Miniforge3-Linux-x86_64.sh -b -p "$HOME/miniforge3"
+if [ -f MANIFEST.sha256 ]; then
+  sha256sum -c MANIFEST.sha256 && python3 -B tools/check_delivery.py
+else
+  python3 -B tools/check_delivery.py
+fi
 ```
 
-已有 Conda 时跳过下载安装，不要覆盖现有目录。统一在 [tools/environment.sh](tools/environment.sh) 设置安装根目录；默认行如下：
+有清单就必须通过哈希校验；若失败，先重新获取完整的同一版本，仍失败就保留文件名和错误信息并联系发包方，不要跳过校验。清单只用于未安装、未修改的源码。没有清单时，源码检查仅验证仓库结构和语法，不等同于哈希校验。
+
+### 2. 准备 Miniforge
+
+仅 `ros`、`vision`、`teleop`、`collect`、`models` 需要 Conda。已有可用的 Miniforge/Miniconda 时跳过下载安装，不要覆盖旧目录。全新 Ubuntu 安装如下；如果没有 `curl`，先用 `sudo apt-get install -y curl` 安装。
 
 ```bash
-export ZKEEP_MINIFORGE_DIR="${ZKEEP_MINIFORGE_DIR:-$HOME/miniforge3}"
+mkdir -p "$HOME/Downloads"
+cd "$HOME/Downloads"
+version=26.9.4-2
+installer="Miniforge3-${version}-Linux-x86_64.sh"
+base="https://github.com/conda-forge/miniforge/releases/download/$version"
+curl -fLO --retry 3 "$base/$installer" &&
+  curl -fLO --retry 3 "$base/$installer.sha256" &&
+  sha256sum -c "$installer.sha256" &&
+  bash "$installer" -b -p "$HOME/miniforge3"
 ```
 
-若安装在 `~/miniconda3`，把该行的 `$HOME/miniforge3` 改为 `$HOME/miniconda3`；其他路径同理。
-已有终端中的 `ZKEEP_MINIFORGE_DIR` 优先于文件默认值，可用 `conda info --base` 查询实际根目录。
-安装器、环境选择器和项目启动脚本都会读取此文件，无需 `conda init`，无需每个终端重复设置路径。
+用同一 [Miniforge 官方发行版](https://github.com/conda-forge/miniforge/releases/tag/26.9.4-2) 的带版本安装器和校验文件，不使用无版本文件名搭配校验。校验未通过就停止安装。非默认安装位置请同时替换上面的 `-p` 路径，并在安装或运行项目前设置：
+
+```bash
+export ZKEEP_MINIFORGE_DIR="/实际/Miniforge目录"
+"$ZKEEP_MINIFORGE_DIR/bin/conda" --version
+```
+
+默认安装到 `~/miniforge3` 时不用设置变量。已有 Conda 可用 `conda info --base` 查实际路径。常用路径可以在 `tools/environment.sh` 中统一设置；单个终端已导出的值优先。不需要执行 `conda init`。
+
+### 3. 按课程选模块，装一个验一个
+
+回到项目根目录，打开未加载其他 ROS 工作空间的新终端。如果用了非默认 Conda 路径，在新终端重新设置 `ZKEEP_MINIFORGE_DIR`。先检查项目目录、Conda 安装盘和临时下载位置的空间，尤其不要在接近满盘的虚拟机中连续装多个模块。容量参考和分盘步骤见 [分模块安装说明](docs/INSTALL_PORTABLE.md#空间与安装位置)。
+
+第一次只验证基础仿真：
+
+```bash
+bash setup.sh ros
+# 安装成功后再逐条执行下面的验证命令
+bash tools/env.sh ros python -B tools/check_sdk.py
+bash tools/env.sh ros ros2 launch zekeep_moveit_config demo.launch.py
+```
+
+看到 RViz 机械臂模型、MoveIt 就绪后，按 [ROS 无硬件验收](docs/INSTALL_PORTABLE.md#1-rossdkmoveit-与控制网页) 检查仿真关节反馈与控制器。`bash setup.sh` 不带模块只会显示用法，不会安装任何环境。
 
 ## 按功能选择安装模块
 
@@ -215,7 +249,7 @@ ZIP 解压后须去掉目录名的 `-main` / `-master` 后缀；权重不解压�
 ```bash
 # ROS 环境；以下 demo 使用模拟关节，不连接真机。
 bash tools/env.sh ros ros2 launch zekeep_moveit_config demo.launch.py
-# 网页与只读 AI 后端，不启动机械臂驱动或相机。
+# 网页与只读 AI 后端，不启动机械臂驱动或相机；还须检查 rosbridge（见安装说明）。
 bash tools/env.sh ros ros2 launch zekeep_bringup web.launch.py
 # 保留原交付入口；--preview 不启动真机驱动，仍打开相机和视觉。
 ./tools/start_web_sim.sh --preview
