@@ -1,22 +1,21 @@
 # Zekeeparm 源码交付包
 
-目标平台：Ubuntu 22.04 x86_64；ROS 模块使用 Humble，视觉/模型的 GPU 运行使用 NVIDIA GPU。路径与用户名可变。
-仅含源码、机器人 URDF/STL 等结构资源，以及指定保留的手眼和颜色标定；不含模型权重、训练数据、密钥、虚拟环境或本机编译产物。
+本项目面向 Ubuntu 22.04 x86_64，ROS 模块使用 ROS 2 Humble。源码包包含程序源码、机器人模型（URDF、STL）及随包提供的手眼标定和颜色标定文件，不包含模型权重、训练数据、密钥、虚拟环境或编译产物。
 
 ## 首次安装
 
-只做课堂 ROS / MoveIt 仿真时，装 `ros` 就够了。不用接机械臂或相机，也不用先装 NVIDIA 驱动、CUDA Toolkit 或 GraspNet。
+本节以 ROS 2 与 MoveIt 仿真为例。只需安装 `ros` 模块，无需连接机械臂或相机，也无需安装 NVIDIA 驱动、CUDA Toolkit 或 GraspNet。
 
 ### 1. 获取并校验源码
 
-用 Ubuntu 22.04 x86_64，准备网络和 sudo 权限。从 GitHub 下载 ZIP 并解压，或用 Git（已安装 Git 时）：
+安装需要网络连接和 `sudo` 权限。可从 GitHub 下载源码 ZIP 并解压；已安装 Git 时，也可执行：
 
 ```bash
 git clone https://github.com/Leocia/Zekeeparm.git Zekeeparm_ws
 cd Zekeeparm_ws
 ```
 
-如果用 ZIP，进入解压后直接包含 `setup.sh` 的目录。目录可以放在任意有足够空间的 Linux 文件系统，不要求放在主目录。下列项目命令都从这个目录执行。
+使用 ZIP 时，进入解压后包含 `setup.sh` 的目录。该目录即项目根目录，可放在空间充足的 Linux 文件系统中，不限于用户主目录。在项目根目录执行：
 
 ```bash
 if [ -f MANIFEST.sha256 ]; then
@@ -26,11 +25,11 @@ else
 fi
 ```
 
-有清单就必须通过哈希校验；若失败，先重新获取完整的同一版本，仍失败就保留文件名和错误信息并联系发包方，不要跳过校验。清单只用于未安装、未修改的源码。没有清单时，源码检查仅验证仓库结构和语法，不等同于哈希校验。
+`MANIFEST.sha256` 仅用于校验尚未安装或修改的源码。若校验失败，应停止安装并重新下载同一版本；仍然失败时，向交付方提供失败的文件名及错误信息。未附清单时，只能进行源码结构和语法检查，不能确认文件哈希与交付清单一致。
 
 ### 2. 准备 Miniforge
 
-仅 `ros`、`vision`、`teleop`、`collect`、`models` 需要 Conda。已有可用的 Miniforge/Miniconda 时跳过下载安装，不要覆盖旧目录。全新 Ubuntu 安装如下；如果没有 `curl`，先用 `sudo apt-get install -y curl` 安装。
+`ros`、`vision`、`teleop`、`collect` 和 `models` 模块需要 Conda。已有可用的 Miniforge 或 Miniconda 时，可跳过下载安装。首次安装 Miniforge 时执行下列命令；若系统尚未安装 `curl`，先执行 `sudo apt-get install -y curl`。
 
 ```bash
 mkdir -p "$HOME/Downloads"
@@ -44,20 +43,20 @@ curl -fLO --retry 3 "$base/$installer" &&
   bash "$installer" -b -p "$HOME/miniforge3"
 ```
 
-用同一 [Miniforge 官方发行版](https://github.com/conda-forge/miniforge/releases/tag/26.9.4-2) 的带版本安装器和校验文件，不使用无版本文件名搭配校验。校验未通过就停止安装。非默认安装位置请同时替换上面的 `-p` 路径，并在安装或运行项目前设置：
+安装脚本和校验文件须来自同一 [Miniforge 官方发行版](https://github.com/conda-forge/miniforge/releases/tag/26.9.4-2)，文件名须包含相同版本号。SHA-256 校验通过后才执行安装脚本。若使用非默认位置，请修改上面 `-p` 指定的目录，并在安装项目模块或运行项目前设置：
 
 ```bash
 export ZKEEP_MINIFORGE_DIR="/实际/Miniforge目录"
 "$ZKEEP_MINIFORGE_DIR/bin/conda" --version
 ```
 
-默认安装到 `~/miniforge3` 时不用设置变量。已有 Conda 可用 `conda info --base` 查实际路径。常用路径可以在 `tools/environment.sh` 中统一设置；单个终端已导出的值优先。不需要执行 `conda init`。
+默认目录为 `~/miniforge3`，使用该目录时无需设置变量。已有 Conda 可通过 `conda info --base` 查询安装目录。也可在 `tools/environment.sh` 中设置默认目录；终端中已导出的变量优先。无需执行 `conda init`。
 
-### 3. 按课程选模块，装一个验一个
+### 3. 安装并验证 ROS 仿真模块
 
-回到项目根目录，打开未加载其他 ROS 工作空间的新终端。如果用了非默认 Conda 路径，在新终端重新设置 `ZKEEP_MINIFORGE_DIR`。先检查项目目录、Conda 安装盘和临时下载位置的空间，尤其不要在接近满盘的虚拟机中连续装多个模块。容量参考和分盘步骤见 [分模块安装说明](docs/INSTALL_PORTABLE.md#空间与安装位置)。
+打开未加载其他 ROS 工作空间的终端，进入项目根目录。若使用非默认 Conda 目录，确认当前终端中的 `ZKEEP_MINIFORGE_DIR` 指向该目录。安装前按 [空间与安装位置](docs/INSTALL_PORTABLE.md#空间与安装位置) 检查项目目录、Conda 目录和临时文件目录所在分区的可用空间。
 
-第一次只验证基础仿真：
+安装 `ros` 模块，并在安装成功后运行 SDK 自检与 MoveIt 仿真：
 
 ```bash
 bash setup.sh ros
@@ -66,20 +65,19 @@ bash tools/env.sh ros python -B tools/check_sdk.py
 bash tools/env.sh ros ros2 launch zekeep_moveit_config demo.launch.py
 ```
 
-看到 RViz 机械臂模型、MoveIt 就绪后，按 [ROS 无硬件验收](docs/INSTALL_PORTABLE.md#1-rossdkmoveit-与控制网页) 检查仿真关节反馈与控制器。`bash setup.sh` 不带模块只会显示用法，不会安装任何环境。
+在 RViz 中确认机械臂模型正常显示，并按 [ROS 仿真基础检查](docs/INSTALL_PORTABLE.md#1-rossdkmoveit-与控制网页) 检查关节反馈和控制器状态。不带模块参数运行 `bash setup.sh` 只显示用法，不执行安装。
 
 ## 按功能选择安装模块
 
-安装以 `Zekeeparm_ws` 已实现的功能为基础。**每次只安装选中的模块；不带参数只显示帮助。**
-完整的系统依赖、环境版本、步骤、模型位置与验证命令统一见 [分模块安装说明](docs/INSTALL_PORTABLE.md)。
-已有 Conda 环境会被对应模块更新；安装前确认 `tools/environment.sh` 指向本次部署使用的 Conda。
+按实训任务选择所需模块，无需安装全套环境。每次仅指定一个模块。系统依赖、环境版本和验证方法见 [分模块安装说明](docs/INSTALL_PORTABLE.md)。安装器会更新目标位置已有的同名环境，请先核对 Conda 目录。
 
 | 要使用的功能 | 需要安装 | 安装顺序 |
 | --- | --- | --- |
 | ROS 驱动、MoveIt、网页、固定点搬运、拖动示教、手柄、终端 LLM | `ros` | `bash setup.sh ros` |
 | 相机、标定、YOLOE、直接 SDK 视觉功能 | `vision` | `bash setup.sh vision`；GraspNet 抓取另按下一行补齐 |
 | 原 YOLO＋GraspNet 抓取后端 | `vision` + GraspNet | 先装 `vision`，再按 [GraspNet 步骤](third_party/README.md)安装源码、API、扩展和 checkpoint |
-| 网页相机抓取、视觉跟随、LLM 视觉任务 | `ros` + `vision`；选择 GraspNet 后端时还需 GraspNet | 分别执行两个模块，再补齐后端；见 [功能组合](docs/INSTALL_PORTABLE.md#按实际功能组合模块) |
+| 网页相机抓取、分拣、堆叠及对应的 LLM 任务 | `ros` + `vision` + GraspNet | 依次安装 `ros`、`vision` 和 GraspNet；见 [模块组合](docs/INSTALL_PORTABLE.md#按实际功能组合模块) |
+| 视觉跟随 | `ros` + `vision` | 分别安装两个模块，并配置相机 |
 | 独立主从遥操作、舵机配置工具 | `teleop` | `bash setup.sh teleop`；无需 ROS 或视觉环境 |
 | 手柄/主臂示范采集 | `ros` + `vision` + `collect` | 先装前两个，再执行 `bash tools/install_optional.sh collect` |
 | ACT / π0.5 离线导出、训练、模型推理服务 | `models` | `bash tools/install_optional.sh models`；执行真机策略再补 `ros`、`vision`、`collect` |
@@ -92,26 +90,22 @@ bash tools/env.sh ros ros2 launch zekeep_moveit_config demo.launch.py
 `vision` 安装 cu128 PyTorch、相机库、SDK、Ultralytics 8.4.35，默认下载并校验 YOLOE-26L 与 MobileCLIP，
 不安装 GraspNet。模型、训练数据和设备配置仍按后文分别准备。
 
-所有命令从实际项目根目录运行。`setup.sh` 会执行 `sudo apt`、加入 `dialout` 组；`vision` 还安装 Orbbec USB 规则。
-选装入口只安装软件依赖，不执行 sudo；其系统前置包须先按安装说明准备。安装不连接设备、不使能电机。
-安装日志为 `log/setup-<模块>-*.log`。可单独重跑失败模块；不要重跑未使用的模块。
-原先的 `bash tools/env.sh base bash setup.sh` 现在仅显示帮助，须在末尾加 `ros`、`vision` 或 `teleop`。
-环境选择器 `tools/env.sh` 的 `base` 表示干净终端环境，不是“基础安装”模块。
+从项目根目录运行模块安装命令。`setup.sh` 使用 `sudo` 安装系统依赖并将当前用户加入 `dialout` 组；`vision` 还会安装 Orbbec USB 设备规则。选装脚本不使用 `sudo`，须事先准备相应的系统依赖。各安装入口均不连接设备或使能电机。
+
+`setup.sh` 的安装日志位于 `log/setup-<模块>-*.log`。安装失败时，先检查日志，再单独重试失败的模块。使用旧命令 `bash tools/env.sh base bash setup.sh` 时，仍须在末尾指定 `ros`、`vision` 或 `teleop`；`base` 是环境参数，不是安装模块。
 
 环境分别为 `.venv-ros`（Conda / Python 3.10）、`rebotarm`（3.10）、`lerobot`（3.12）、
 `embodied`（3.10）、`act`（3.10）、`web_mujoco/.venv`（系统 Python），不能把各环境依赖混装。
 `apps/` 是另行交付的应用目录，不上传 GitHub，也不属于以上安装流程。
 
-先做安装自检，再按本文完成新设备配置和现场验收。此前 SDK 隔离环境已完成八个 ROS 包构建、SDK 自检、
-FK/IK、ROS 接口导入和 `pip check`；视觉已完成库导入、YOLOE/MobileCLIP 加载及 CPU 推理。
-这些历史结果不代表本次已完成新 Ubuntu 全量安装、GPU 或新设备验收。当前安装入口基准检查见 [安装说明](docs/INSTALL_PORTABLE.md#最小基准检查)。
+先按 [安装验证](docs/INSTALL_PORTABLE.md#最小基准检查) 核对所选模块，再按后续章节配置设备并开展现场验收。软件环境通过自检，不代表相机、GPU 或真机功能已经通过验收。
 
 ## SDK 依赖与安装顺序
 
 SDK 源码保留在 `zekeeparm_SDK/`；ROS 和视觉分别安装依赖，并以 editable 方式关联同一份 SDK 源码。
 两套环境是按 ROS 驱动和视觉功能隔离，并非 SDK 自身要求；只部署其中一类功能时，只需准备对应环境。分别用 `bash setup.sh ros` 和 `bash setup.sh vision` 安装，按需选择。
 两个 SDK 环境统一使用 **Python 3.10、NumPy 1.26.4、Pinocchio 3.9.0、MotorBridge 0.5.1**。
-Pinocchio 及其原生库先由 Conda 安装，再安装 pip 依赖，最后安装 SDK；不要用裸 `pip install pin` 或先装 SDK 再让 pip 自动选择依赖。
+先用 Conda 安装 Pinocchio 及其原生库，再安装 pip 依赖，最后安装 SDK。不要直接执行未限定版本的 `pip install pin`，也不要在准备好环境之前由 SDK 自动解析依赖。
 Pinocchio 3.9 的 PyPI wheel 与 Conda 包使用不同的 NumPy/原生库依赖组合，旧脚本的 ROS 清单会把 NumPy 升到 2.2.6；本包已移除该安装组合。
 
 `ros` 和 `vision` 安装入口分别按此顺序安装对应环境；分步操作和 MotorBridge 补装命令见 [SDK 安装说明](docs/SDK_INSTALL.md)。
@@ -128,7 +122,7 @@ bash tools/env.sh vision python -c 'import numpy, pinocchio; from importlib.meta
 
 ## 新设备配置与标定
 
-本次部署使用同型号的新机械臂和新相机，**原设备身份不沿用**。
+部署到新机械臂或新相机时，应填写实际设备的识别信息，不沿用原设备的配置。
 
 三个字段都位于 `src/zekeep_grasp/config/default.yaml`，用途和获取方式如下：
 
@@ -140,7 +134,7 @@ bash tools/env.sh vision python -c 'import numpy, pinocchio; from importlib.meta
 
 `robot.id` 和 `calibration.installation_id` 都无法从设备自动读取。当前视觉标定校验要求二者非空，
 建议使用字母、数字、下划线或连字符，并加双引号。`robot.id` 不负责指令寻址；多机械臂还须分别配置串口和 ROS 命名空间。
-**填写编号不等于完成标定，也不会授权运动。** 按以下顺序准备新设备，所有命令均在项目根目录执行。
+设备编号仅用于标识，不作为标定结果或运动授权。以下命令均在项目根目录执行。
 
 1. **读取并自动填写相机序列号。** 先完成 `vision` 安装，重新登录使串口组权限生效，相机按安装提示拔插一次。
    只连接本次要配置的一台相机，关闭其他占用相机的软件，再执行：
