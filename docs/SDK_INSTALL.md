@@ -2,54 +2,20 @@
 
 工作区随附 SDK 源码：`zekeeparm_SDK`。控制接口由 Python 提供；Pinocchio 等依赖包含 C++ 原生库。
 
-## 功能特性
-
-- 电机连接、状态读取和控制循环。
-- 关节正逆运动学。
-- 基于 Pinocchio 的动力学计算与重力补偿。
-- 末端控制和轨迹规划工具。
-- YAML 硬件配置。
-
 ## 环境安装
 
-本包的 ROS 驱动和视觉抓取使用独立 Python 环境；完整部署时，SDK 分别关联到两者中。
-这是为了隔离 ROS 与相机、OpenCV、PyTorch 依赖，SDK 本身不要求两套环境。只使用一类功能时，准备并安装对应环境即可。
-先设置工作区路径：
+ROS 和视觉模块分别安装 SDK；正式部署使用 `bash setup.sh ros` 或 `bash setup.sh vision`。下列命令用于独立安装、补装或排查。先设置工作区路径：
 
 ```bash
 export ZKEEP_WS="/实际工作区路径"
 cd "$ZKEEP_WS"
 ```
 
-SDK 环境统一使用 **Python 3.10、NumPy 1.26.4、Pinocchio 3.9.0、MotorBridge 0.5.1**。
-先由 Conda 安装 NumPy、Pinocchio 和配套原生库，再安装 pip 依赖清单，最后以 `--no-deps` 安装本地 SDK。
-不要把 PyPI 的 Pinocchio 3.9 wheel 与 NumPy 1.26.4 强行拼装；该 wheel 的原生依赖会要求 NumPy 2.x。本包使用 Conda 的配套构建。
-`--no-deps` 会跳过全部依赖安装，不能仅运行该条命令就认为 SDK 依赖齐全。
-SDK 源码始终位于项目的 `zekeeparm_SDK/`；editable 安装只把源码关联到所选 Python 环境。
-MotorBridge、NumPy、Pinocchio 等依赖分别装在 ROS 和视觉环境中；两套环境虽使用相同 NumPy 版本，依赖仍独立管理。
-
-### MotorBridge 分环境安装
-
-SDK 的 ROS 与视觉环境均使用 **`motorbridge==0.5.1`**。`bash setup.sh ros` 与 `bash setup.sh vision` 分别包含各自环境的此依赖；分步安装或补装时，在环境创建完成后分别执行：
-
-```bash
-# ROS SDK 环境
-bash tools/env.sh ros python -m pip install motorbridge==0.5.1
-bash tools/env.sh ros python -c 'from importlib.metadata import version; from motorbridge import Controller, Mode, CallError; print("MotorBridge:", version("motorbridge"))'
-
-# 视觉 Conda 环境
-bash tools/env.sh vision python -m pip install -c tools/constraints-vision.txt motorbridge==0.5.1
-bash tools/env.sh vision python -c 'from importlib.metadata import version; from motorbridge import Controller, Mode, CallError; print("MotorBridge:", version("motorbridge"))'
-```
-
-这些检查只导入模块，不创建 Controller、不连接串口。安装命令会把依赖放入所选环境，不使用 `sudo pip` 或用户全局目录。
+两套 SDK 环境均使用 Python 3.10、NumPy 1.26.4、Pinocchio 3.9.0、MotorBridge 0.5.1。顺序为 **Conda 原生库 → pip 依赖 → 本地 SDK**。`--no-deps` 不是完整安装，不要用 PyPI 的 Pinocchio 替换 Conda 配套版本。
 
 ### ROS 驱动环境
 
-目标为 Ubuntu 22.04、ROS 2 Humble 和 Python 3.10。先完成 ROS 系统依赖安装和手动 Conda 准备。
-ROS 环境现在由 Conda 管理，目录名沿用 `.venv-ros`，由 `tools/activate_ros.sh` 同时加载 ROS 和 Conda。
-colcon、EmPy、Lark 等构建工具也装入该环境；不把系统 `/usr/lib/python3/dist-packages` 整体加入，避免混入另一套 Python 原生包。
-首次创建时执行：
+先安装 ROS 2 Humble 系统依赖并准备 Conda。手动创建时执行：
 
 ```bash
 cd "$ZKEEP_WS"
@@ -63,12 +29,11 @@ python -m pip install --no-deps -e zekeeparm_SDK
 source tools/activate_ros.sh
 ```
 
-环境已由本包创建时，`ros` 模块安装器会使用同一清单更新；无需重复执行 `env create`。
-后续 ROS 构建和运行都使用 `source tools/activate_ros.sh` 或 `bash tools/env.sh ros ...`。
+已有项目环境时，使用 `bash setup.sh ros` 更新，不重复执行 `env create`。
 
 ### 视觉抓取环境
 
-先按[可迁移安装说明](INSTALL_PORTABLE.md)创建 `rebotarm` 环境并完成视觉依赖安装，再执行：
+按 [视觉模块手动补装](VISION_RECOVERY.md) 准备 `rebotarm` 环境。仅需补装 SDK 与 MotorBridge 时执行：
 
 ```bash
 cd "$ZKEEP_WS"
@@ -76,13 +41,9 @@ bash tools/env.sh vision python -m pip install -c tools/constraints-vision.txt m
 bash tools/env.sh vision python -m pip install --no-deps -e ./zekeeparm_SDK
 ```
 
-ROS SDK 和视觉 SDK 都固定 NumPy 1.26.4。视觉环境由 `src/zekeep_grasp/environment.yml` 创建，并由 `tools/constraints-vision.txt` 约束后续 pip 安装。
-
 ### 旧包环境迁移
 
-旧包的 `.venv-ros` 由 Python venv 创建，安装清单包含 NumPy 2.2.6 和 PyPI Pinocchio。
-不要在该环境中只执行 `pip install numpy==1.26.4`；这样会留下原生库或依赖约束不一致的组合。
-关闭使用该环境的进程，在项目根目录将旧环境改名备份，再运行新版 ROS 模块安装：
+若 `.venv-ros` 是旧版 Python venv，不要直接降级 NumPy。先停止使用旧环境的进程，再从项目根目录备份并重新安装：
 
 ```bash
 ros_env_dir="${ZKEEP_ROS_VENV:-$PWD/.venv-ros}"
@@ -142,16 +103,3 @@ python -m pip show zekeeparm-sdk motorbridge pin
 - 视觉抓取直接调用 SDK 并独占机械臂串口；用法见[视觉抓取说明](../src/zekeep_grasp/README.md)。
 - ROS 驱动和直接 SDK 抓取不可同时连接同一机械臂。
 - 串口权限使用 `dialout` 组，不要用 `chmod 777` 放宽设备权限。
-
-## SDK 目录
-
-```text
-zekeeparm_SDK/
-├── config/                  # SDK 硬件配置
-└── zekeeparm_SDK/
-    ├── actuator/            # 电机连接与控制循环
-    ├── controllers/         # 末端控制器
-    ├── dynamics/            # 动力学计算
-    ├── kinematics/          # 正逆运动学
-    └── trajectory/          # 轨迹工具
-```
