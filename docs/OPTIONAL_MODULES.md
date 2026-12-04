@@ -1,6 +1,6 @@
 # 示范采集、模型与仿真
 
-从项目根目录运行。完整实训须安装 `collect` 和 `models`；两类 MuJoCo 仿真按任务部署。安装命令不连接设备。
+从项目根目录运行。完整实训须安装 `collect` 和 `models`；两类 MuJoCo 仿真按任务部署。安装命令不连接设备。若单独部署采集或模型环境且系统依赖未安装，先执行 `sudo apt-get install -y git ffmpeg build-essential`。
 
 ## 共用数采
 

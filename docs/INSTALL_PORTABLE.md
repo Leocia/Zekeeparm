@@ -1,6 +1,6 @@
 # 分模块安装与故障排查
 
-完整实训的顺序见 [首次安装](../README.md#首次安装)。本页用于查找单个模块的依赖、验证命令和常见问题。除另有说明，命令均在项目根目录执行。
+完整实训的顺序见 [首次安装](../README.md#首次安装)。本页列出各模块的环境、验证命令和排查方法。除另有说明，命令均在项目根目录执行。
 
 ## 安装前准备
 
@@ -20,7 +20,7 @@ curl -fLO --retry 3 "$base/$installer" &&
   bash "$installer" -b -p "$HOME/miniforge3"
 ```
 
-默认路径是 `~/miniforge3`。已有 Conda 或另选安装位置时，在安装和运行模块的终端指定 `ZKEEP_MINIFORGE_DIR`；新安装时也要修改上述 `-p` 路径。无需执行 `conda init`。
+默认路径是 `~/miniforge3`。已有 Conda 或另选安装位置时，在每个用于安装或运行模块的终端指定 `ZKEEP_MINIFORGE_DIR`；新安装时也要修改上述 `-p` 路径。无需执行 `conda init`。
 
 ```bash
 export ZKEEP_MINIFORGE_DIR="/实际/Miniforge目录"
@@ -38,7 +38,7 @@ df -h . "${ZKEEP_MINIFORGE_DIR:-$HOME}" "${TMPDIR:-/tmp}"
 | Ubuntu 22.04、ROS、视觉及下载缓存 | 合计约 25 GiB |
 | 独立遥操作 | 环境约 8.5 GiB；pip 缓存约 4.3 GiB |
 
-上述数据仅供参考，安装时还需预留解包空间。虚拟机还须检查宿主机分区的可用空间。若模块使用独立磁盘，仅在该模块的终端设置 `ZKEEP_MINIFORGE_DIR`，不要覆盖其他模块的路径。缓存与临时文件可通过 `PIP_CACHE_DIR`、`TMPDIR` 分开存放。
+上述数据是分项实测，不是完整部署的最低空间。安装时还需为 CUDA 安装包、其他模块、模型和数据预留空间。虚拟机还须检查宿主机分区的可用空间。若模块使用独立磁盘，仅在该模块的终端设置 `ZKEEP_MINIFORGE_DIR`，不要覆盖其他模块的路径。缓存与临时文件可通过 `PIP_CACHE_DIR`、`TMPDIR` 分开存放。
 
 ### 环境与版本
 
@@ -107,7 +107,7 @@ bash tools/env.sh teleop python -c 'from lerobot_teleoperator_zhongling import Z
 
 - `setup.sh` 必须指定一个模块；不带参数只显示帮助。日志见 `log/setup-<模块>-<时间>.log`。
 - APT 报错时，先执行 `sudo apt-get -o APT::Update::Error-Mode=any update` 检查软件源。修复后只重试失败的模块。
-- 安装后重新登录，使 `dialout` 组权限生效。相机、驱动和机械臂按 [新设备配置与标定](DEVICE_SETUP.md) 现场核验。
+- 安装后重新登录，使 `dialout` 组权限生效。现场使用相机时，按安装提示重新插接 USB。相机、驱动和机械臂按 [新设备配置与标定](DEVICE_SETUP.md) 现场核验。
 
 ### 网页通信启动失败
 
