@@ -2,7 +2,7 @@
 
 本目录通过此说明文件随源码包和 GitHub 仓库保留。目录名为 `third_party`。
 GraspNet 源码、API、CUDA 扩展和权重全部独立准备，`setup.sh ros|vision|teleop` 均不执行这些步骤，也不验证 GraspNet 后端。
-须阅读 [第三方说明](../docs/THIRD_PARTY_NOTICES.md)及其链接的上游许可后按需获取。
+完整实训须准备 GraspNet。请先阅读 [第三方说明](../docs/THIRD_PARTY_NOTICES.md) 及其链接的上游许可，再下载相应文件。
 
 ## 独立下载源码和权重
 
@@ -34,7 +34,7 @@ third_party/
 
 ## 视觉模块安装后独立安装 GraspNet
 
-先运行 `bash setup.sh vision` 完成视觉环境，以及 [驱动和 CUDA 单独安装](../docs/GPU_SETUP.md)。获取源码后，先安装 Cython，供 GraspNet API 的 `grasp_nms` 在关闭构建隔离时使用，再安装 API 和扩展：
+按完整实训安装顺序完成 [GPU 配置](../docs/GPU_SETUP.md) 和 `bash setup.sh vision`，确认 PyTorch 能识别目标显卡。下载源码后，先安装构建 GraspNet API 所需的 Cython，再安装 API 和 CUDA 扩展：
 
 ```bash
 bash tools/env.sh vision python -m pip install -c tools/constraints-vision.txt Cython==3.0.12
@@ -54,4 +54,4 @@ grep '  third_party/graspnet-baseline/checkpoints/checkpoint-rs.tar$' docs/MODEL
 
 检查输出应包含 `third_party/graspnet-baseline/checkpoints/checkpoint-rs.tar: OK`；文件缺失或校验不符时该检查会失败。
 仅有本目录或下载源码不代表 GraspNet 已可用，还需要 API 安装、目标 GPU 上的扩展编译和 checkpoint。
-跳过 GraspNet 不影响 ROS/SDK 基础功能；使用 GraspNet 后端的抓取入口需补齐上述依赖。
+ROS 仿真通过不代表 GraspNet 已安装。进入抓取实训前，须分别通过 GraspNet 后端导入与权重校验。

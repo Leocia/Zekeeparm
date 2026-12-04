@@ -4,7 +4,7 @@
 
 ## 首次安装
 
-本节以 ROS 2 与 MoveIt 仿真为例。只需安装 `ros` 模块，无需连接机械臂或相机，也无需安装 NVIDIA 驱动、CUDA Toolkit 或 GraspNet。
+本节适用于完整实训环境。实训计算机须配备受支持的 NVIDIA GPU，依次准备 NVIDIA 驱动、CUDA Toolkit、项目模块和 GraspNet。软件安装期间无需连接机械臂或相机。
 
 ### 1. 获取并校验源码
 
@@ -52,24 +52,41 @@ export ZKEEP_MINIFORGE_DIR="/实际/Miniforge目录"
 
 默认目录为 `~/miniforge3`，使用该目录时无需设置变量。已有 Conda 可通过 `conda info --base` 查询安装目录。也可在 `tools/environment.sh` 中设置默认目录；终端中已导出的变量优先。无需执行 `conda init`。
 
-### 3. 安装并验证 ROS 仿真模块
+### 3. 安装 NVIDIA 驱动与 CUDA Toolkit
 
-打开未加载其他 ROS 工作空间的终端，进入项目根目录。若使用非默认 Conda 目录，确认当前终端中的 `ZKEEP_MINIFORGE_DIR` 指向该目录。安装前按 [空间与安装位置](docs/INSTALL_PORTABLE.md#空间与安装位置) 检查项目目录、Conda 目录和临时文件目录所在分区的可用空间。
+按 [GPU 配置](docs/GPU_SETUP.md) 第 1–3 节操作：安装适配实际显卡的 NVIDIA 驱动，重启后用 `nvidia-smi` 确认驱动可以识别显卡；再安装 CUDA Toolkit 12.8.1 和 GCC/G++ 11，核对 `nvcc --version` 和编译器版本。已有符合要求的驱动或 Toolkit 时，验证后沿用，不重复安装。项目脚本不会安装或升级驱动与 Toolkit。
 
-安装 `ros` 模块，并在安装成功后运行 SDK 自检与 MoveIt 仿真：
+### 4. 安装实训模块
+
+打开未加载其他 ROS 工作空间的终端，进入项目根目录。使用非默认 Conda 安装目录时，先确认当前终端中的 `ZKEEP_MINIFORGE_DIR` 指向该目录。安装前按 [空间与安装位置](docs/INSTALL_PORTABLE.md#空间与安装位置) 检查项目、Conda 和临时文件目录所在分区的可用空间。
+
+按下表顺序逐项安装。每次只传入一个模块参数，当前步骤通过后再执行下一步。
+
+| 顺序 | 安装内容 | 安装命令或说明 | 完成标准 |
+| --- | --- | --- | --- |
+| 1 | ROS、SDK 与 MoveIt | `bash setup.sh ros` | SDK 自检通过，MoveIt 仿真能收到关节反馈 |
+| 2 | 视觉环境和基础权重 | `bash setup.sh vision` | YOLOE-26L 和 MobileCLIP 权重校验通过；按 [GPU 验证](docs/GPU_SETUP.md#4-项目安装后的检查) 确认 PyTorch 可以使用显卡 |
+| 3 | GraspNet | 按 [GraspNet 安装说明](third_party/README.md) 准备源码、API 和权重，并在目标机编译 CUDA 扩展 | 抓取后端可导入，`checkpoint-rs.tar` 校验通过 |
+| 4 | 独立主从遥操作 | `bash setup.sh teleop` | 依赖及主从插件导入通过；按 [舵机网页说明](src/zekeep_teleop/src/servo_gui/README.md) 验证模拟模式 |
+| 5 | 示范采集 | `bash tools/install_optional.sh collect` | 采集程序和主臂插件可导入，按 [数采说明](docs/OPTIONAL_MODULES.md#共用数采) 运行配置检查 |
+| 6 | ACT 与 π0.5 环境 | `bash tools/install_optional.sh models` | 依赖及模型接口导入通过，按 [模型说明](docs/OPTIONAL_MODULES.md#act-与-π05-模型) 准备课程所需的权重与数据 |
+
+`collect` 和 `models` 使用独立环境。脚本名中的 `optional` 表示这些模块由单独的入口安装；完整实训流程仍需执行。两类 MuJoCo 仿真有独立安装入口，若课程使用其中一种，按 [仿真模块说明](docs/OPTIONAL_MODULES.md#ros-mujoco) 部署。
+
+### 5. 验证软件环境
+
+先运行下列命令，验证 ROS 环境和 MoveIt 仿真：
 
 ```bash
-bash setup.sh ros
-# 安装成功后再逐条执行下面的验证命令
 bash tools/env.sh ros python -B tools/check_sdk.py
 bash tools/env.sh ros ros2 launch zekeep_moveit_config demo.launch.py
 ```
 
-在 RViz 中确认机械臂模型正常显示，并按 [ROS 仿真基础检查](docs/INSTALL_PORTABLE.md#1-rossdkmoveit-与控制网页) 检查关节反馈和控制器状态。不带模块参数运行 `bash setup.sh` 只显示用法，不执行安装。
+确认 RViz 显示机械臂模型，再按 [ROS 仿真基础检查](docs/INSTALL_PORTABLE.md#1-rossdkmoveit-与控制网页) 核对关节反馈和控制器状态。这是 ROS 模块的验证步骤，不代替其他模块自检。软件安装和上述自检无需连接机械臂或相机；进入真机实训前，按 [新设备配置与标定](#新设备配置与标定) 完成设备核验。
 
-## 按功能选择安装模块
+## 功能与模块对应关系
 
-按实训任务选择所需模块，无需安装全套环境。每次仅指定一个模块。系统依赖、环境版本和验证方法见 [分模块安装说明](docs/INSTALL_PORTABLE.md)。安装器会更新目标位置已有的同名环境，请先核对 Conda 目录。
+下表用于查找各功能所依赖的模块。完整实训的安装顺序以上一节为准；系统依赖、环境版本和验证方法见 [分模块安装说明](docs/INSTALL_PORTABLE.md)。安装器会更新目标位置已有的同名环境，安装前应核对 Conda 目录。
 
 | 要使用的功能 | 需要安装 | 安装顺序 |
 | --- | --- | --- |
@@ -84,9 +101,7 @@ bash tools/env.sh ros ros2 launch zekeep_moveit_config demo.launch.py
 | ROS MuJoCo 仿真 | `ros` + `sim` | 先装 `ros`，再执行 `bash tools/install_optional.sh sim` |
 | 独立网页 MuJoCo 仿真 | `web-sim` | 准备 Node.js 22+/npm、系统 Python venv，再执行 `bash tools/install_optional.sh web-sim`；无需 ROS、Conda 或机械臂 |
 
-`ros`、`teleop` 和独立网页仿真不要求 CUDA Toolkit。视觉 GPU 推理、模型 GPU 训练需可用 NVIDIA 驱动；
-**GraspNet 扩展编译还需单独安装 CUDA Toolkit 12.8.1、GCC/G++ 11。**
-驱动、Toolkit 和 Miniforge 均手动安装，项目脚本不替代这些安装，步骤见 [GPU 说明](docs/GPU_SETUP.md)。
+完整实训须先准备 NVIDIA 驱动、CUDA Toolkit 12.8.1 和 GCC/G++ 11。驱动提供 GPU 运行支持，Toolkit 与编译器用于构建 GraspNet 的 CUDA 扩展。安装命令及版本说明见 [GPU 配置](docs/GPU_SETUP.md)。
 `vision` 安装 cu128 PyTorch、相机库、SDK、Ultralytics 8.4.35，默认下载并校验 YOLOE-26L 与 MobileCLIP，
 不安装 GraspNet。模型、训练数据和设备配置仍按后文分别准备。
 
@@ -98,7 +113,7 @@ bash tools/env.sh ros ros2 launch zekeep_moveit_config demo.launch.py
 `embodied`（3.10）、`act`（3.10）、`web_mujoco/.venv`（系统 Python），不能把各环境依赖混装。
 `apps/` 是另行交付的应用目录，不上传 GitHub，也不属于以上安装流程。
 
-先按 [安装验证](docs/INSTALL_PORTABLE.md#最小基准检查) 核对所选模块，再按后续章节配置设备并开展现场验收。软件环境通过自检，不代表相机、GPU 或真机功能已经通过验收。
+先按 [安装验证](docs/INSTALL_PORTABLE.md#最小基准检查) 核对课程所需模块，再按后续章节配置设备并开展现场验收。软件环境通过自检，不代表相机、GPU 或真机功能已经通过验收。
 
 ## SDK 依赖与安装顺序
 
@@ -224,7 +239,7 @@ GraspNet 直接从官方 GitHub 原址手动下载，路径相对于项目根目
 
 ZIP 解压后须去掉目录名的 `-main` / `-master` 后缀；权重不解压。完整目录结构和后续安装见 [第三方目录说明](third_party/README.md)。
 
-π0.5 基础权重、tokenizer、ACT 用户模型及训练结果按[选装说明](docs/OPTIONAL_MODULES.md)单独准备。
+π0.5 基础权重、tokenizer、ACT 用户模型及训练结果按 [模型与数据说明](docs/OPTIONAL_MODULES.md) 单独准备。
 下载脚本不连接相机或机械臂。
 
 ## 功能与入口
@@ -235,7 +250,7 @@ ZIP 解压后须去掉目录名的 `-main` / `-master` 后缀；权重不解压�
 | 视觉抓取、跟随、LLM | `zekeep_grasp`、`zekeep_shadow`、`zekeep_llm` |
 | 示教、手柄、遥操作 | `zekeep_teach`、`zekeep_joystick`、`zekeep_teleop` |
 | 共用数采 | `tools/collect.sh` |
-| ACT、π0.5（选装） | `tools/act.sh`、`tools/pi05-model.sh`；兼容 `tools/pi05.sh` |
+| ACT、π0.5 | `tools/act.sh`、`tools/pi05-model.sh`；兼容 `tools/pi05.sh` |
 | ROS MuJoCo（选装） | `zekeep_sim`，独立命名空间 `/zekeep_sim` |
 | 独立网页仿真（选装） | `web_mujoco/`，不依赖真机或 ROS |
 | 底层 SDK | `zekeeparm_SDK/` |

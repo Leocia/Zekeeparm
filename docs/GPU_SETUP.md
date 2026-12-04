@@ -1,6 +1,6 @@
-# NVIDIA 驱动与 CUDA：单独手动安装
+# NVIDIA 驱动与 CUDA Toolkit 安装
 
-适用平台：Ubuntu 22.04 x86_64。按需准备 GPU 环境，再安装 `vision`、`models` 或 GraspNet。纯 ROS、遥操作和独立网页仿真不要求 GPU/Toolkit。
+适用平台：Ubuntu 22.04 x86_64。完整实训须在目标计算机上准备 NVIDIA 驱动、CUDA Toolkit 和 GCC/G++ 11，再按 [完整实训安装顺序](../README.md#首次安装) 安装项目模块及 GraspNet。
 驱动与 CUDA Toolkit 均由使用者在项目安装器外下载、安装和维护；`setup.sh` 不安装或升级这两项。
 Miniforge 也在脚本外手动安装，见 [README](../README.md#首次安装)。
 
@@ -12,8 +12,8 @@ Miniforge 也在脚本外手动安装，见 [README](../README.md#首次安装)�
 | CUDA Toolkit | 12.8.1（CUDA 12.8 Update 1） | 默认 `/usr/local/cuda-12.8`；`nvcc --version` 显示 `release 12.8` |
 | CUDA 扩展编译器 | GCC/G++ 11 | `gcc-11 --version`、`g++-11 --version` |
 | 视觉 `rebotarm` | PyTorch 2.7.1+cu128、torchvision 0.22.1+cu128、torchaudio 2.7.1+cu128；Python 3.10 | `vision` 模块负责 Python wheel |
-| 模型 `act`（选装） | PyTorch 2.7.1/cu128、torchvision 0.22.1；Python 3.10 | `models` 选装入口负责 Python wheel |
-| 数采 `embodied`（选装） | PyTorch 2.6.0、torchvision 0.21.0；Python 3.10 | 保留独立版本约束，不套用视觉环境的版本 |
+| 模型 `act` | PyTorch 2.7.1/cu128、torchvision 0.22.1；Python 3.10 | `models` 模块负责 Python wheel |
+| 示范采集 `embodied` | PyTorch 2.6.0、torchvision 0.21.0；Python 3.10 | 保留独立版本约束，不套用视觉环境的版本 |
 
 顺序：**驱动安装、重启并检查 → CUDA Toolkit 单独下载安装 → 配置路径 → 项目安装 → PyTorch 检查**。
 上表驱动基线取自 [NVIDIA CUDA 12.8.1 对应驱动表](https://docs.nvidia.com/cuda/archive/12.8.1/cuda-toolkit-release-notes/index.html#cuda-driver)。
@@ -84,13 +84,14 @@ source tools/environment.sh
 "$CUDA_HOME/bin/nvcc" --version
 gcc-11 --version
 g++-11 --version
-bash tools/env.sh base bash setup.sh vision
 ```
 
 不要把系统 CUDA 的 `lib64` 全局置于所有 Python 环境的 `LD_LIBRARY_PATH` 前面；项目保留各环境自己的原生库隔离。
 若在项目外编译或运行独立 CUDA 程序，按 NVIDIA 安装说明为该程序的终端单独配置库路径。
 
 ## 4. 项目安装后的检查
+
+按 [完整实训安装顺序](../README.md#4-安装实训模块) 安装 `vision` 模块后，从项目根目录执行：
 
 ```bash
 bash tools/env.sh vision python -c 'import torch; print("PyTorch:", torch.__version__); print("wheel CUDA:", torch.version.cuda); print("GPU:", torch.cuda.is_available()); assert torch.__version__ == "2.7.1+cu128"; assert torch.version.cuda == "12.8"; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))'

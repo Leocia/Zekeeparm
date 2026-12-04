@@ -5,14 +5,14 @@
 
 ## 按实际功能组合模块
 
-根据实训任务选择模块，不必安装全套环境。使用本仓库的目录与启动方式；如需迁移旧工作空间，请按下表对应的模块说明重新部署，不要直接复制旧环境、编译产物或设备配置。
+完整实训请按 [首次安装](../README.md#首次安装) 的顺序部署。本页说明各功能的依赖关系和验证方法。迁移旧工作空间时，请按本仓库的模块重新安装，不直接复制旧环境、编译产物或设备配置。
 
 当前仓库的视觉、LLM 和 SDK 目录分别为 `src/zekeep_grasp`、`src/zekeep_llm`、`zekeeparm_SDK`。运动学求解使用 KDL，无需另行编译 TRAC-IK。
 
 | 场景 | 必需模块 | 补充条件 |
 | --- | --- | --- |
 | ROS 驱动、MoveIt 仿真、固定点搬运、拖动示教、手柄、本机控制网页 | `ros` | 真机使用前填写硬件配置；LLM 文本任务另配自己的 API Key |
-| 相机预览、内参/手眼标定、YOLOE 检测、直接 SDK 视觉功能 | `vision` | 相机和新安装标定；使用 GraspNet 抓取时另装 [GraspNet](#3-graspnet按需独立准备) |
+| 相机预览、内参/手眼标定、YOLOE 检测、直接 SDK 视觉功能 | `vision` | 相机和新安装标定；使用 GraspNet 抓取时另装 [GraspNet](#3-安装-graspnet) |
 | 通过 SDK 运行 YOLO + GraspNet 抓取 | `vision` + GraspNet | CUDA Toolkit、API、CUDA 扩展、checkpoint；无需 ROS 驱动同时运行 |
 | 网页相机抓取、分拣、堆叠，或 LLM 调用这些任务 | `ros` + `vision` + GraspNet | 当前抓取流程使用 `yolo-graspnet` 后端；还需模型权重、相机、标定结果和任务点位 |
 | 视觉跟随 | `ros` + `vision` | 按视觉跟随任务配置相机 |
@@ -30,7 +30,7 @@
 1. 按 [首次安装](../README.md#首次安装) 获取源码并进行校验。若交付包包含 `MANIFEST.sha256`，须通过 SHA-256 校验后再安装。
 2. 安装 `ros`、`vision`、`teleop`、`collect` 或 `models` 前，准备可用的 Miniforge 或 Miniconda。默认目录为 `~/miniforge3`；非默认目录通过 `ZKEEP_MINIFORGE_DIR` 指定。
 3. 在未加载其他 ROS 工作空间的终端运行安装命令。安装脚本不执行 `conda init`，也不修改全局 Conda 软件源。
-4. GPU 推理和训练需要可用的 NVIDIA 驱动；GraspNet 扩展编译另需 CUDA Toolkit 12.8.1 和 GCC/G++ 11，见 [GPU 配置](GPU_SETUP.md)。ROS 仿真、独立遥操作和独立网页仿真无需 CUDA Toolkit。
+4. 完整实训须安装 NVIDIA 驱动、CUDA Toolkit 12.8.1 和 GCC/G++ 11，见 [GPU 配置](GPU_SETUP.md)。驱动用于 GPU 推理和训练，Toolkit 和编译器用于构建 GraspNet 扩展。
 
 终端中已导出的环境变量优先于 `tools/environment.sh` 中的默认值。更改 Conda 根目录后，建议打开新终端；如需在当前终端切换，先用 `unset ZKEEP_MINIFORGE_DIR ZKEEP_VISION_PYTHON EMBODIED_PYTHON` 清除旧值，再设置所需路径。
 `ZKEEP_ROS_VENV` 可指定 ROS 环境安装目录；`ZKEEP_VISION_PYTHON` 可指定视觉环境解释器，安装器按其父目录安装。
@@ -140,7 +140,7 @@ bash tools/env.sh vision python -m pip check
 
 YOLOE 自检不验证 GraspNet 后端或实际抓取。相机序列号、内参和手眼标定按 [新设备配置与标定](../README.md#新设备配置与标定) 核验。相机预览须连接相机，属于现场验收。
 
-## 3. GraspNet：按需独立准备
+## 3. 安装 GraspNet
 
 前置：`vision`、NVIDIA 驱动、CUDA Toolkit 12.8.1、GCC/G++ 11、目标 GPU。
 阅读并接受上游许可后，按 [third_party/README.md](../third_party/README.md)从官方原址下载：
@@ -166,16 +166,16 @@ bash tools/env.sh teleop python -c 'from lerobot_teleoperator_zhongling import Z
 按照 [遥操作 README](../src/zekeep_teleop/README.md)填写主从端口、设备 ID、方向与启动零位；
 上面的导入检查不连接设备。实际 `zhongling-teleoperate` 会连接并控制从臂，不能用作安装自检。
 
-## 5. 数采、ACT/π0.5 与仿真
+## 5. 示范采集、ACT / π0.5 与仿真
 
-选装入口不执行 sudo；独立安装时先准备该模块的系统依赖。
+这些模块使用独立安装入口。完整实训须安装 `collect` 与 `models`；MuJoCo 仿真模块按具体实训任务部署。脚本不执行 `sudo`，须先准备对应的系统依赖。
 
 - `collect`、`models`：`sudo apt-get install -y git ffmpeg build-essential`；部分依赖需联网下载。
 - `web-sim`：`sudo apt-get install -y python3-venv python3-pip`，另在当前终端安装并选择 Node.js 22+/npm。
   执行 `node --version`、`npm --version` 确认可用；Ubuntu 22.04 自带 Node.js 可能版本过旧。
 - `sim`：先完成 `bash setup.sh ros`；需要离屏渲染时由目标机准备可用 EGL。
 
-每次执行与所选模块对应的一条命令，其他模块不会随之安装：
+每次仅安装一个模块。先依次完成 `collect` 和 `models`，如需 MuJoCo 仿真，再执行相应命令：
 
 ```bash
 bash tools/install_optional.sh collect  # 数采；实际采集还需 ros + vision
