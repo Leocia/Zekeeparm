@@ -26,24 +26,24 @@ bash setup.sh ros
 
 夹爪安装自检核对 SDK、ROS、视觉以及 URDF/MoveIt 的开口映射。交付标定为电机 1.30 rad 对应总开口 62 mm、单指 31 mm。
 
-### 安装后自检
-
-标准安装完成并重新登录后，在项目根目录运行以下检查。执行时可断开机械臂和相机。
-
-```bash
-bash tools/env.sh ros python -B tools/check_sdk.py
-bash tools/env.sh vision python -B tools/check_vision_model.py
-./tools/collect.sh doctor
-./tools/act.sh doctor
-./tools/pi05-model.sh doctor
-```
-
 ## 按实际功能组合模块
-
-各场景的模块选取见[选装模块](OPTIONAL_MODULES.md#按功能选择)。本页提供系统准备和各模块安装细节。
 
 ROS 运动规划使用 KDL，功能入口见各模块 README。
 不复制原电脑的 Conda 环境、build/install/log、CUDA `.so`、node_modules、设备身份或密钥。
+
+| 场景 | 必需模块 | 另外需要准备 |
+| --- | --- | --- |
+| 无硬件 MoveIt 演示、ROS 驱动、固定点搬运、拖动示教、手柄、普通网页 | `ros` | 真机使用前填写硬件配置；LLM 文本任务另配自己的 API Key |
+| 相机预览、内参/手眼标定、YOLOE 检测、直接 SDK 视觉功能 | `vision` | 相机和新安装标定；实际抓取选用 GraspNet 时补装下一节的后端 |
+| 原 YOLO＋GraspNet 直接 SDK 抓取 | `vision` + GraspNet | CUDA Toolkit、API、CUDA 扩展、checkpoint；无需 ROS 驱动同时运行 |
+| 网页相机抓取、分拣、堆叠，或 LLM 调用这些任务 | `ros` + `vision` + GraspNet | 当前原抓取流程使用 `yolo-graspnet`，不能只装 YOLOE；还需模型、相机、标定、任务点位 |
+| 视觉跟随 | `ros` + `vision` | 相机与该功能的配置，不因安装 ROS 包而自动安装视觉环境 |
+| 独立主从遥操作、舵机网页工具 | `teleop` | 主从串口、设备 ID、主臂零位；不要求 `ros`、`vision`、`collect` |
+| 手柄采集或主臂经 ROS 示教采集 | `ros` + `vision` + `openpi` | 双相机、现场范围、任务和安装标识。也可单独使用 `collect` 安装组提供数采依赖 |
+| ACT / π0.5 离线导出、训练、模型服务 | `openpi`；仅需 ACT 时可用 `models` | 自备相应数据、模型权重；GPU 运行另需驱动 |
+| ACT / π0.5 纯 SDK 真机策略执行 | `openpi`，Orbbec 另需 `vision` | 匹配的模型、双相机、坐标与设备配置及现场授权 |
+| ROS MuJoCo 后端 | `ros` + `sim` | 离屏相机需要可用 EGL |
+| 独立网页仿真 | `web-sim` | 系统 Python venv、Node.js 22+ 与 npm |
 
 `apps/` 为独立应用包，保留其自身安装说明，不纳入本安装流程或 GitHub 源码发布。
 

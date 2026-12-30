@@ -1,27 +1,13 @@
 # 选装模块
 
-在项目根目录联网安装。系统准备、环境路径和各模块的依赖清单见[安装指南](INSTALL_PORTABLE.md)。
-`bash setup.sh all` 已安装 `ros`、`vision` 和 `openpi`。其中 `openpi` 同时提供 HDF5 数采、ACT 和 π0 / π0.5 的依赖。
-
-## 按功能选择
-
-| 使用场景 | 安装入口或模块组合 |
-| --- | --- |
-| ROS 驱动、MoveIt、拖动示教、手柄和普通网页 | `bash setup.sh ros` |
-| 相机、标定和 YOLOE 检测 | `bash setup.sh vision`。通过 ROS 做视觉跟随时同时安装 `ros`。 |
-| SDK 或网页上的 YOLO＋GraspNet 抓取 | 先装 `vision`。网页抓取还需 `ros`。GraspNet 的源码、CUDA 扩展和权重按[第三方说明](../third_party/README.md)准备。 |
-| 独立 LeRobot 主从遥操作和舵机工具 | `bash setup.sh teleop` |
-| 轻量 HDF5 数采 | `bash tools/install_optional.sh collect`。腕部 Orbbec 取流需 `vision`，通过 ROS 话题采集需 `ros`。 |
-| 独立 ACT 训练与推理 | `bash tools/install_optional.sh models`，含 HDF5 数采。 |
-| HDF5 数采、ACT 和 π0 / π0.5 | `bash tools/install_optional.sh openpi`。真机策略执行另备匹配的权重、双相机和设备标定。 |
-| ROS MuJoCo | 先装 `ros`，再运行 `bash tools/install_optional.sh sim`。 |
-| 独立网页仿真 | `bash tools/install_optional.sh web-sim` |
-
-`tools/install_optional.sh` 使用已准备的系统依赖和 Conda。各安装入口均可在断开设备时执行。
+以下模块按需独立安装，不要求先装整套环境。所有操作从项目根目录运行，需要网络。标准双环境部署中的 `openpi` 已装入 ACT 及 HDF5 数采依赖，新机可跳过本页的独立 `collect` 和 `models` 安装。
+公共前置、模块组合及完整依赖清单见 [分模块安装说明](INSTALL_PORTABLE.md)。
+选装脚本不执行 sudo；所需系统包和 Conda 须按该说明先准备。
+所有安装入口只安装依赖，不连接设备或使能电机；本包不附模型、训练结果或数据。
 
 ## 独立数采环境
 
-准备 Conda 和系统包 `git`、`ffmpeg`、`build-essential`。使用腕部 Orbbec 时安装 `vision`。选择 ROS 采集时安装 `ros`。
+前置：Conda；系统 `git`、`ffmpeg`、`build-essential`。实际双相机采集还需先安装 `ros` 与 `vision`。
 只做离线数据检查/打包时，可仅安装 `collect`。
 
 ```bash
@@ -38,7 +24,7 @@ bash tools/install_optional.sh collect
 ./tools/collect.sh doctor
 ```
 
-`camera-check` 会打开相机，请在设备配置完成后运行。
+`camera-check` 会打开相机；本次交付验证不执行该命令。
 
 ## ACT 模型（IMETA ALOHA ACT + 纯 Python SDK）
 
