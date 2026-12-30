@@ -2,7 +2,7 @@
 
 **Zekeeparm v1.0 源码交付包**
 
-基于达妙电机的自研机械臂，提供 Python SDK 和 ROS 2 控制接口，用于运动控制、视觉抓取、遥操作与机器人学习。
+提供 Python SDK 和 ROS 2 控制接口，用于运动控制、视觉抓取、遥操作与机器人学习。
 
 [安装指南](docs/INSTALL_PORTABLE.md) · [SDK](docs/SDK_INSTALL.md) · [ROS API](API_zh.md) · [网页控制台](src/zekeep_bringup/web/README.md) · [选装模块](docs/OPTIONAL_MODULES.md) · [实训部署](docs/PRACTICUM.md)
 
