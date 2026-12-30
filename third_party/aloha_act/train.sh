@@ -19,6 +19,6 @@ python3 train.py \
     --batch_size 8 \
     --dim_feedforward 3200 \
     --num_epochs 4000 \
-    --lr 2e-5 \
+    --lr 1e-5 \
     --seed 0 \
     "$@"
