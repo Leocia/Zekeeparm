@@ -7,10 +7,7 @@ import math
 import torch
 from torch import nn
 
-from detr.util.misc import NestedTensor
 
-import IPython
-e = IPython.embed
 
 class PositionEmbeddingSine(nn.Module):
     """
@@ -107,13 +104,13 @@ class PositionEmbeddingLearned(nn.Module):
         nn.init.uniform_(self.row_embed.weight)
         nn.init.uniform_(self.col_embed.weight)
 
-    def forward(self, tensor_list: NestedTensor):
+    def forward(self, tensor_list: torch.Tensor):
         """
         前向传播函数
-        tensor_list: 输入的嵌套张量
+        tensor_list: 输入的特征图张量
         返回: 学习到的位置编码
         """
-        x = tensor_list.tensors
+        x = tensor_list
         h, w = x.shape[-2:]
         i = torch.arange(w, device=x.device)
         j = torch.arange(h, device=x.device)

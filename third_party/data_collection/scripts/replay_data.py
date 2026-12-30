@@ -26,14 +26,15 @@ def load_actions_hdf5(dataset_dir: str, episode_idx: int) -> np.ndarray:
         raise FileNotFoundError(f"Dataset file {dataset_path} not found.")
     print(f"Loading data from: {dataset_path}")
     with h5py.File(dataset_path, "r") as root:
-        return np.asarray(root["/action"][()], dtype=np.float64)
+        actions = np.asarray(root["/action"][()], dtype=np.float64)
+    if actions.ndim != 2 or actions.shape[1] != 7 or len(actions) == 0 or not np.isfinite(actions).all():
+        raise ValueError(f"Expected non-empty finite [T, 7] single-arm actions, got shape {actions.shape}")
+    return actions
 
 
 def main(args: dict) -> None:
     print(f"args: {args}")
     actions = load_actions_hdf5(args["dataset_dir"], args["episode_idx"])
-    if actions.ndim != 2 or actions.shape[1] < 7:
-        raise ValueError(f"Expected 7D single-arm actions, got shape {actions.shape}")
 
     _, lower_limits, upper_limits = load_motor_calibration(args.get("hardware_config"))
     gripper_guard = GripperStallGuard.from_hardware_yaml(args.get("hardware_config"))
@@ -49,7 +50,7 @@ def main(args: dict) -> None:
             raise RuntimeError("Failed to switch gripper group to MIT mode")
         arm.enable_all()
 
-        init_pos = np.clip(actions[0, :7], lower_limits, upper_limits)
+        init_pos = np.clip(actions[0], lower_limits, upper_limits)
         print("Initial position (rad):", np.round(init_pos, 4))
         input("Press key [enter] to control robot to init pose!")
         arm.arm.send_pos_vel(init_pos[:6])
@@ -62,7 +63,7 @@ def main(args: dict) -> None:
         period = 1.0 / max(float(args["fps"]), 1e-6)
         for idx in range(1, actions.shape[0]):
             loop_start = time.perf_counter()
-            target = np.clip(actions[idx, :7], lower_limits, upper_limits)
+            target = np.clip(actions[idx], lower_limits, upper_limits)
             arm.arm.send_pos_vel(target[:6])
             if arm.has_gripper:
                 gripper_guard.send(arm, float(target[6]))

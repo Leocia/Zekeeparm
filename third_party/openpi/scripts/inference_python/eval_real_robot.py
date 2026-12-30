@@ -44,7 +44,7 @@ class Args:
     # Episode index used when reading task/init_state from dataset.
     episode_idx: int = 0
 
-    # Optional 7D/14D initial joint pose (radians). If omitted without dataset, keeps current pose.
+    # Optional 7D initial joint pose (radians). If omitted without dataset, keeps current pose.
     init_state: list[float] | None = None
 
     # Robot and camera backends ("zekeep" uses zekeeparm_SDK + record.yaml dual cameras).
@@ -85,12 +85,8 @@ def eval_policy(
         step = dataset[start_idx]
 
         ds_state = step["observation.state"]
-        if ds_state.shape[-1] >= 14:
-            single_arm = False
-        elif ds_state.shape[-1] >= 7:
-            single_arm = True
-        else:
-            raise ValueError(f"Invalid state shape {ds_state.shape[-1]}")
+        if ds_state.shape != (7,):
+            raise ValueError(f"Expected 7D Zekeeparm state, got {ds_state.shape}")
 
         ds_cams = [k[len("observation.images.") :] for k in step if k.startswith("observation.images.")]
         if ds_cams:
@@ -102,6 +98,8 @@ def eval_policy(
 
     if not task_prompt:
         raise ValueError("Task prompt is empty; pass --default-prompt or provide a local dataset.")
+    if init_state is not None and (init_state.shape != (7,) or not np.all(np.isfinite(init_state))):
+        raise ValueError("Expected 7 finite values for --init-state.")
 
     print(f"robot_type={args.robot_type}, single_arm={single_arm}, camera_type={args.camera_type}")
     print(f"cam_names={cam_names}")
@@ -117,9 +115,8 @@ def eval_policy(
         record_config=args.record_config,
         hw_yaml=args.hw_yaml,
     )
-    env.set_up()
-
     try:
+        env.set_up()
         if init_state is not None:
             input("Press [Enter] to move robot to init joint position: ")
             print("Moving robot to init position (rad):", np.round(init_state, 4))

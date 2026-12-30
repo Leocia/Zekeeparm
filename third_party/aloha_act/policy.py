@@ -1,18 +1,49 @@
 """
 策略模型模块
 
-该模块实现了两种策略模型：
-1. ACT (Action Chunking with Transformers): 基于Transformer的动作分块策略
-2. CNNMLP: 基于CNN+MLP的基线策略
+Zekeeparm 单臂 ACT 动作分块策略。
 """
 
+import os
+
+import torch
 import torch.nn as nn
 from torch.nn import functional as F
 import torchvision.transforms as transforms
 
-from detr.main import build_ACT_model_and_optimizer, build_CNNMLP_model_and_optimizer
-import IPython
-e = IPython.embed
+from detr.main import build_ACT_model_and_optimizer
+from task_config import TASK_CONFIGS
+from utils import set_seed
+
+
+def make_policy_config(args):
+    if args.get("policy_class", "ACT") != "ACT":
+        raise ValueError("Zekeeparm supports only ACT.")
+    task = TASK_CONFIGS[args["task_name"]]
+    return {
+        "num_queries": args["chunk_size"],
+        "kl_weight": args["kl_weight"],
+        "hidden_dim": args["hidden_dim"],
+        "dim_feedforward": args["dim_feedforward"],
+        "backbone": args["backbone"],
+        "enc_layers": args["enc_layers"],
+        "dec_layers": args["dec_layers"],
+        "nheads": args["nheads"],
+        "camera_names": task["camera_names"],
+        "state_dim": task["state_dim"],
+    }
+
+
+def load_model(args):
+    """Load the same ACT checkpoint for offline evaluation and SDK inference."""
+    set_seed(args["seed"])
+    policy = ACTPolicy(make_policy_config(args))
+    path = os.path.join(os.path.abspath(args["ckpt_dir"]), args["ckpt_name"])
+    policy.load_state_dict(torch.load(path, weights_only=True))
+    policy.eval()
+    print(f"Loaded: {path}")
+    return policy
+
 
 class ACTPolicy(nn.Module):
     """基于Transformer的动作分块策略模型
@@ -27,7 +58,7 @@ class ACTPolicy(nn.Module):
         """
         super().__init__()
         model, optimizer = build_ACT_model_and_optimizer(args_override)
-        self.model = model  # DETRVAE or CNNMLP
+        self.model = model
         self.optimizer = optimizer  # Adam优化器
         self.kl_weight = args_override['kl_weight']  # KL散度权重
         print(f'KL Weight {self.kl_weight}')
@@ -79,51 +110,6 @@ class ACTPolicy(nn.Module):
     def configure_optimizers(self):
         return self.optimizer
 
-
-class CNNMLPPolicy(nn.Module):
-    """基于CNN+MLP的基线策略模型"""
-    def __init__(self, args_override):
-        """初始化CNNMLP策略模型
-        
-        Args:
-            args_override: 模型配置参数
-        """
-        super().__init__()
-        model, optimizer = build_CNNMLP_model_and_optimizer(args_override)
-        self.model = model # decoder
-        self.optimizer = optimizer
-
-    def __call__(self, qpos, image, actions=None, is_pad=None):
-        """前向传播
-        
-        Args:
-            qpos: 机器人关节位置, shape=(batch_size, 14)
-            image: 相机图像, shape=(batch_size, C, H, W)
-            actions: 目标动作（训练时）, shape=(batch_size, 14)
-            is_pad: 未使用
-            
-        Returns:
-            训练时: 包含MSE损失的字典
-            推理时: 预测的动作
-        """
-        env_state = None # TODO
-        normalize = transforms.Normalize(mean=[0.485, 0.456, 0.406],
-                                         std=[0.229, 0.224, 0.225])
-        image = normalize(image)
-        if actions is not None: # training time
-            actions = actions[:, 0]
-            a_hat = self.model(qpos, image, env_state, actions)
-            mse = F.mse_loss(actions, a_hat)
-            loss_dict = dict()
-            loss_dict['mse'] = mse
-            loss_dict['loss'] = loss_dict['mse']
-            return loss_dict
-        else: # inference time
-            a_hat = self.model(qpos, image, env_state) # no action, sample from prior
-            return a_hat
-
-    def configure_optimizers(self):
-        return self.optimizer
 
 def kl_divergence(mu, logvar):
     """计算VAE中的KL散度

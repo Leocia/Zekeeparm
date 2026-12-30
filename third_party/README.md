@@ -58,7 +58,7 @@ grep '  third_party/graspnet-baseline/checkpoints/checkpoint-rs.tar$' docs/MODEL
 
 ## OpenPI（π0 / π0.5 策略）
 
-`third_party/openpi/` 集成自 [IMETA-Robotics/openpi](https://github.com/IMETA-Robotics/openpi)（`imeta_robotics` 分支，提交 `c6955788e40d9881b89d5c8df99c2039cfc99ae6`），已移除 `.git` 与运行缓存，并新增 Zekeeparm 单臂 7 维数据转换、训练/RTC 配置及纯 Python SDK 推理适配。
+`third_party/openpi/` 集成自 [IMETA-Robotics/openpi](https://github.com/IMETA-Robotics/openpi)（`imeta_robotics` 分支，提交 `c6955788e40d9881b89d5c8df99c2039cfc99ae6`），保留 Zekeeparm 单臂 7 维数据转换、π0 / π0.5 训练与 RTC 配置及纯 Python SDK 推理适配。配置和示例见 [OpenPI 说明](openpi/README.md)。
 
 安装与使用：
 
@@ -74,4 +74,4 @@ bash tools/install_optional.sh openpi
 - `third_party/aloha_act/` 集成自 [IMETA-Robotics/aloha_act](https://github.com/IMETA-Robotics/aloha_act)（`humble` 分支，提交 `0178fbd04358ef63de479cd8f1d6461c9429aa7d`），适配 Zekeeparm 单臂 7 维任务配置、HDF5 转换与纯 Python SDK 推理。
 - `third_party/data_collection/` 集成自 [IMETA-Robotics/data_collection](https://github.com/IMETA-Robotics/data_collection)（`humble` 分支，提交 `44ecea3ecf0f1edb861ffd6c9eabf9fd0a55e837`），适配 Zekeeparm 纯 Python SDK 主从采集（`cfg/zekeep_master_slave.yaml`）、ROS 2 采集（`cfg/zekeep_ros.yaml`）、HDF5 可视化与纯 SDK 回放。
 
-安装与使用见 [src/zekeep_act/README.md](../src/zekeep_act/README.md)。
+使用说明见 [ACT](aloha_act/README.md) 和 [HDF5 数采](data_collection/README.md)。

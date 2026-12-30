@@ -20,7 +20,7 @@ class RoboticArmCfg:
     """Configuration for robotic arm."""
 
     collection_type: Optional[str] = None
-    """Collection type: zekeep_master_slave, zekeep_ros, one_master, two_master, one_master_slave, two_master_slave."""
+    """Collection type: zekeep_master_slave, zekeep_joystick or zekeep_ros."""
 
     # Zekeeparm pure-SDK / ROS fields
     teleop_config: Optional[str] = None
@@ -30,14 +30,8 @@ class RoboticArmCfg:
     hw_yaml: Optional[str] = None
     arm_namespace: str = "zekeep"
 
-    # Upstream IMETA-Y1 ROS topic fields
-    master_arm_right_topic: Optional[str] = None
-    puppet_arm_right_topic: Optional[str] = None
-    enable_left_arm: bool = False
-    master_arm_left_topic: Optional[str] = None
-    puppet_arm_left_topic: Optional[str] = None
+    # SDK joint feedback
     use_joint_velocity: bool = False
-    use_joint_effort: bool = False
 
 
 @dataclass
@@ -49,16 +43,6 @@ class CameraCfg:
 
     # Zekeeparm record.yaml dual-camera config
     record_config: Optional[str] = None
-
-    # Upstream IMETA-Y1 ROS topic fields
-    img_right_topic: Optional[str] = None
-    img_left_topic: Optional[str] = None
-    img_high_topic: Optional[str] = None
-    img_low_topic: Optional[str] = None
-    depth_right_topic: Optional[str] = None
-    depth_left_topic: Optional[str] = None
-    depth_high_topic: Optional[str] = None
-    depth_low_topic: Optional[str] = None
 
 
 @dataclass

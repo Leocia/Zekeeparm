@@ -317,7 +317,7 @@ class Pi0RTC(_model.BaseModel):
                     pad = jnp.zeros((*prev_chunk.shape[:-1], x_t.shape[-1] - prev_chunk.shape[-1]), dtype=prev_chunk.dtype)
                     prev_chunk = jnp.concatenate([prev_chunk, pad], axis=-1)
             # Guide only the actually used dims (avoid steering padded zeros)
-            provided_dim = min(14, provided_dim_before_pad, x_t.shape[-1])
+            provided_dim = min(7, provided_dim_before_pad, x_t.shape[-1])
             dim_mask = (jnp.arange(x_t.shape[-1]) < provided_dim).astype(prev_chunk.dtype)[None, None, :]
             x_t_for_denoise = x_t
             if provided_dim > 0:

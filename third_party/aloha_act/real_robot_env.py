@@ -9,7 +9,6 @@ from __future__ import annotations
 import math
 from pathlib import Path
 import sys
-import time
 from typing import Union
 
 import numpy as np
@@ -25,7 +24,6 @@ DEFAULT_HARDWARE_YAML = WORKSPACE_ROOT / "src" / "zekeep_bringup" / "config" / "
 JOINT_NAMES = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6", "gripper")
 CAMERA_NAME_TO_RECORD_KEY = {
     "cam_high": "global",
-    "cam_front": "global",
     "cam_right_wrist": "wrist",
     "global": "global",
     "wrist": "wrist",
@@ -166,9 +164,9 @@ class RealRobotEnv:
 
     def clip_action(self, action: Union[list, np.ndarray]) -> np.ndarray:
         arr = np.asarray(action, dtype=np.float64).reshape(-1)
-        if arr.shape[0] < 7 or not np.isfinite(arr[:7]).all():
+        if arr.shape != (7,) or not np.isfinite(arr).all():
             raise ValueError(f"Expected 7 finite joint targets (rad), got {arr}")
-        return np.clip(arr[:7], self.lower_limits, self.upper_limits)
+        return np.clip(arr, self.lower_limits, self.upper_limits)
 
     def step(self, action: Union[list, np.ndarray]):
         clipped = self.clip_action(action)

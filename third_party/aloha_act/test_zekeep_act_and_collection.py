@@ -108,6 +108,7 @@ class _MockCamera:
 
 
 def test_task_config_and_converters() -> None:
+    assert set(TASK_CONFIGS) == {"zekeep_pick_place"}
     cfg = TASK_CONFIGS["zekeep_pick_place"]
     assert cfg["state_dim"] == 7
     assert cfg["camera_names"] == ["cam_right_wrist", "cam_high"]
@@ -148,6 +149,13 @@ def test_aloha_real_robot_env() -> None:
     env = RealRobotEnv({"task_name": "zekeep_pick_place"}, arm=mock_arm, cameras=mock_cams)
     assert mock_arm.connected and mock_arm.enabled_all
     assert mock_arm.arm.mode == "pos_vel" and mock_arm.gripper.mode == "mit"
+
+    try:
+        env.step(np.zeros(14))
+    except ValueError:
+        assert not mock_arm.arm.sent
+    else:
+        raise AssertionError("A 14D command must not reach the single arm")
 
     clipped = env.step([10.0, 5.0, -10.0, 0.0, 0.0, 0.0, 9.0])
     assert np.allclose(clipped, [2.58, 0.0, -3.7, 0.0, 0.0, 0.0, 1.30])

@@ -1,10 +1,4 @@
-"""
-eval your tranined act model in real robot arm. 
-
-example:
-  python eval_real_robot.py
-
-"""
+"""Zekeeparm ACT 离线评估。"""
 
 import argparse
 import os
@@ -12,7 +6,6 @@ import torch
 import pickle
 import time
 import numpy as np
-from einops import rearrange
 from collections import deque
 import matplotlib
 matplotlib.use('Agg')
@@ -21,85 +14,9 @@ from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 import h5py
 import cv2
 
-from policy import ACTPolicy, CNNMLPPolicy
-from utils import set_seed
+from policy import load_model
+from utils import get_image
 from task_config import TASK_CONFIGS
-
-def make_policy(policy_class, policy_config):
-    """
-    根据策略类别创建策略对象
-    """
-    if policy_class == 'ACT':
-        policy = ACTPolicy(policy_config)
-    elif policy_class == 'CNNMLP':
-        policy = CNNMLPPolicy(policy_config)
-    else:
-        raise NotImplementedError
-    return policy
-
-def load_model(args):
-  set_seed(args['seed'])
-
-  # 获取任务参数
-  task_name = args['task_name']
-  task_config = TASK_CONFIGS[task_name]
-  camera_names = task_config['camera_names']
-  state_dim = task_config["state_dim"]
-  
-  # policy config
-  policy_class = args['policy_class']
-  if policy_class == 'ACT':
-      policy_config = {
-          'num_queries': args['chunk_size'],    # 查询数量,对应动作序列长度
-          'kl_weight': args['kl_weight'],       # KL散度权重,用于VAE训练
-          'hidden_dim': args['hidden_dim'],     # 隐藏层维度
-          'dim_feedforward': args['dim_feedforward'],  # 前馈网络维度
-          'backbone': args['backbone'],                 # 主干网络类型
-          'enc_layers': args['enc_layers'],             # 编码器层数
-          'dec_layers': args['dec_layers'],             # 解码器层数
-          'nheads': args['nheads'],                     # 注意力头数
-          'camera_names': camera_names,         # 使用的相机名称列表
-          'state_dim': state_dim,
-      }
-  elif policy_class == 'CNNMLP':
-      policy_config = {'lr': args['lr'], 'backbone' : args['backbone'], 'num_queries': 1,
-                        'camera_names': camera_names,}
-  else:
-      raise NotImplementedError
-
-  # create policy
-  policy = make_policy(policy_class, policy_config)
-  # load policy model parameters
-  ckpt_dir = os.path.abspath(args['ckpt_dir']) # 取绝对路径
-  ckpt_path = os.path.join(ckpt_dir, args['ckpt_name'])
-  loading_status = policy.load_state_dict(torch.load(ckpt_path))
-  if not loading_status:
-    raise ValueError('Failed to load policy model parameters, ckpt path not exist')
-  
-  policy.cuda()
-  policy.eval()
-  print(f'Loaded: {ckpt_path}')
-
-  return policy
-  
-def get_image(image_list: list):
-    """
-    获取当前时间步的相机图像，并转换为模型输入格式
-    """
-    curr_images = []
-    for image in image_list:
-        curr_image = rearrange(image, 'h w c -> c h w')
-        curr_images.append(curr_image)
-    # 将多个相机图像堆叠为单个数组
-    curr_image = np.stack(curr_images, axis=0)  # shape: (num_cameras, C, H, W)
-    
-    # 归一化图像并转换为PyTorch张量，然后移至GPU
-    curr_image = torch.from_numpy(curr_image / 255.0).float().cuda()
-    
-    # 添加批次维度
-    curr_image = curr_image.unsqueeze(0)  # shape: (1, num_cameras, C, H, W)
-    
-    return curr_image
 
 def load_hdf5(dataset_path):
   """Load eposide data from hdf5 file"""
@@ -131,7 +48,7 @@ def load_hdf5(dataset_path):
   
 def model_inference(args, policy):
   ckpt_dir = os.path.abspath(args['ckpt_dir']) # 取绝对路径
-  stats_path = os.path.join(ckpt_dir, f'dataset_stats.pkl')
+  stats_path = os.path.join(ckpt_dir, 'dataset_stats.pkl')
   with open(stats_path, 'rb') as f:
     stats = pickle.load(f)
 
@@ -150,6 +67,8 @@ def model_inference(args, policy):
   camera_names = TASK_CONFIGS[task_name]["camera_names"]
   dataset_path = os.path.join(dataset_dir, f"episode_{args['episode_idx']}.hdf5")
   joint_position, image_dict, ground_truth_action = load_hdf5(dataset_path)
+  if joint_position.ndim != 2 or joint_position.shape[1] != 7 or ground_truth_action.shape != joint_position.shape:
+      raise ValueError("Expected matching [T, 7] state and action arrays.")
   max_timesteps = len(joint_position)
   print(f"dataset timesteps: {max_timesteps}")
   
@@ -184,53 +103,48 @@ def model_inference(args, policy):
         curr_image = get_image(image_list) # shape: (1, num_cameras, C, H, W)
 
         ### query policy
-        if args['policy_class'] == "ACT":
-            # query_frequency间隔推理一次输出 动作快
-            if t % query_frequency == 0:
-                time1 = time.time()
-                all_actions = policy(qpos, curr_image)
-                print(f"policy time: {(time.time() - time1) * 1000}")
-                # 将本次推理得到的整个动作序列（或其张量）加入队列
-                # 这里可以选择只存 CPU 张量以节省 GPU 内存，使用时再 .cuda()
-                if temporal_agg:
-                  action_queue.append(all_actions.cpu()) 
-            
+        # query_frequency间隔推理一次输出 动作快
+        if t % query_frequency == 0:
+            time1 = time.time()
+            all_actions = policy(qpos, curr_image)
+            print(f"policy time: {(time.time() - time1) * 1000}")
+            # 将本次推理得到的整个动作序列（或其张量）加入队列
+            # 这里可以选择只存 CPU 张量以节省 GPU 内存，使用时再 .cuda()
             if temporal_agg:
-                # 从队列中收集所有历史预测
-                # 队列中的每个元素都是一个完整的预测序列 (num_queries, action_dim)
-                actions_for_curr_step = []
-                # 计算每个历史预测在当前时间步 t 应该贡献哪个动作
-                # 例如，10步前的预测，其第10个动作对应当前t
-                for i, past_actions in enumerate(action_queue):
-                    past_actions = past_actions.cuda() # 移动到 GPU
-                    time_offset = len(action_queue) - 1 - i # 距离现在的时间步数
-                    if time_offset < past_actions.shape[1]: # 确保索引有效
-                        actions_for_curr_step.append(past_actions[0, time_offset]) # 取 batch 0, 对应时间步的动作
-                
-                if actions_for_curr_step:
-                    actions_for_curr_step = torch.stack(actions_for_curr_step) # shape: (num_history, action_dim)
-                    
-                    # 计算指数衰减权重 (权重数量等于队列中的历史预测数量)
-                    k = 0.01
-                    exp_weights = np.exp(-k * np.arange(len(actions_for_curr_step)))
-                    exp_weights = exp_weights / exp_weights.sum()
-                    exp_weights = torch.from_numpy(exp_weights).cuda().unsqueeze(dim=1)
-                    
-                    raw_action = (actions_for_curr_step * exp_weights).sum(dim=0, keepdim=True)
-                else:
-                    # 队列为空的边缘情况，通常不会发生
-                    # raw_action = torch.zeros(1, state_dim).cuda()
-                    print("action_queue is empty")
-                    time.sleep(0.01)
-                    continue
+              action_queue.append(all_actions.cpu()) 
 
+        if temporal_agg:
+            # 从队列中收集所有历史预测
+            # 队列中的每个元素都是一个完整的预测序列 (num_queries, action_dim)
+            actions_for_curr_step = []
+            # 计算每个历史预测在当前时间步 t 应该贡献哪个动作
+            # 例如，10步前的预测，其第10个动作对应当前t
+            for i, past_actions in enumerate(action_queue):
+                past_actions = past_actions.cuda() # 移动到 GPU
+                time_offset = len(action_queue) - 1 - i # 距离现在的时间步数
+                if time_offset < past_actions.shape[1]: # 确保索引有效
+                    actions_for_curr_step.append(past_actions[0, time_offset]) # 取 batch 0, 对应时间步的动作
+
+            if actions_for_curr_step:
+                actions_for_curr_step = torch.stack(actions_for_curr_step) # shape: (num_history, action_dim)
+
+                # 计算指数衰减权重 (权重数量等于队列中的历史预测数量)
+                k = 0.01
+                exp_weights = np.exp(-k * np.arange(len(actions_for_curr_step)))
+                exp_weights = exp_weights / exp_weights.sum()
+                exp_weights = torch.from_numpy(exp_weights).cuda().unsqueeze(dim=1)
+
+                raw_action = (actions_for_curr_step * exp_weights).sum(dim=0, keepdim=True)
             else:
-                # 如果不使用时间聚合，直接选择当前时间步对应的动作
-                raw_action = all_actions[:, t % query_frequency]
-        elif args['policy_class'] == "CNNMLP":
-            raw_action = policy(qpos, curr_image)
+                # 队列为空的边缘情况，通常不会发生
+                # raw_action = torch.zeros(1, state_dim).cuda()
+                print("action_queue is empty")
+                time.sleep(0.01)
+                continue
+
         else:
-            raise NotImplementedError
+            # 如果不使用时间聚合，直接选择当前时间步对应的动作
+            raw_action = all_actions[:, t % query_frequency]
 
         ### post-process actions
         raw_action = raw_action.squeeze(0).cpu().numpy()
@@ -291,19 +205,19 @@ def model_inference(args, policy):
 
 def init_arguments():
   parser = argparse.ArgumentParser()
-  parser.add_argument('--task_name', action='store', type=str, help='task_name', required=True)
+  parser.add_argument("--task_name", choices=TASK_CONFIGS, required=True)
   parser.add_argument('--ckpt_dir', action='store', type=str, help='ckpt_dir', required=True)
   parser.add_argument('--ckpt_name', action='store', type=str, help='ckpt_name', default='policy_best.ckpt', required=False)
-  parser.add_argument('--policy_class', action='store', type=str, help='policy_class, capitalize', default='ACT', required=False)
+  parser.add_argument("--policy_class", choices=["ACT"], default="ACT")
   parser.add_argument('--seed', action='store', type=int, help='seed', default=0, required=False)
   parser.add_argument('--control_rate', action='store', type=int, help='publish_rate',
-                        default=50, required=False)
+                        default=10, required=False)
   
   # for ACT policy
   # VAE中的KL权重
   parser.add_argument('--kl_weight', action='store', type=int, help='KL Weight', default=10, required=False)
   # 动作块的长度
-  parser.add_argument('--chunk_size', action='store', type=int, help='chunk_size', default=50, required=False)
+  parser.add_argument('--chunk_size', action='store', type=int, help='chunk_size', default=30, required=False)
   # transformer的encoder输入维度
   parser.add_argument('--hidden_dim', action='store', type=int, help='hidden_dim', default=512, required=False)
   # transformer 前馈网络FFN的维度

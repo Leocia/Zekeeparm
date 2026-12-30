@@ -139,7 +139,6 @@ def main():
     mappings = {
         'cam_high': None,
         'cam_right_wrist': None,
-        'cam_left_wrist': None
     }
 
     print("\n请按提示分配摄像头 (输入索引号，相同型号请根据物理位置判断):")

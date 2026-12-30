@@ -11,27 +11,19 @@ FILE_DIR = Path(__file__).resolve().parent
 if str(FILE_DIR) not in sys.path:
     sys.path.insert(0, str(FILE_DIR))
 
-# Camera & robot defaults (kept for IMETA-Y1 v4l2/orbbec compatibility as well as Zekeeparm).
 Orbbec_CAMERA_SERIALS = {
     "cam_high": "CH8R554001M",
-    "cam_left_wrist": "CH8G65200Z9",
     "cam_right_wrist": "CH8G65200Y4",
 }
 
 V4l2_CAMERA_DEV = {
     "cam_high": "/dev/cam_high",
-    "cam_left_wrist": "/dev/cam_left_wrist",
     "cam_right_wrist": "/dev/cam_right_wrist",
 }
 
 ZEKEEP_CAMERA_MAP = {
     "cam_high": "global",
     "cam_right_wrist": "wrist",
-}
-
-ARM_CAN_DEV = {
-    "left_arm": "can0",
-    "right_arm": "can1",
 }
 
 
@@ -60,29 +52,22 @@ class RealRobotEnv:
         self._visualizer_step = 0
         self._rr = None
 
-        if self.robot_type == "zekeep":
-            if not self.single_arm:
-                raise ValueError("Zekeeparm currently supports single-arm 7-DOF mode (--single_arm)")
-            from robot.zekeeparm import ZekeepController
-
-            self.controllers = {
-                "arm": {
-                    "right_arm": ZekeepController(
-                        "right_arm",
-                        hw_yaml=hw_yaml,
-                        hardware_limits_yaml=hardware_limits_yaml,
-                    )
-                }
-            }
-        elif self.robot_type == "imeta_y1":
-            from robot.imeta_y1 import Y1Controller
-
-            arm_names = ["right_arm"] if self.single_arm else ["left_arm", "right_arm"]
-            self.controllers = {
-                "arm": {arm_name: Y1Controller(arm_name) for arm_name in arm_names}
-            }
-        else:
+        if self.robot_type != "zekeep":
             raise ValueError(f"Unsupported robot_type: {self.robot_type}")
+        if not self.single_arm:
+            raise ValueError("Zekeeparm requires single-arm mode.")
+        if set(self.camera_names) - ZEKEEP_CAMERA_MAP.keys():
+            raise ValueError(f"Unsupported Zekeeparm cameras: {self.camera_names}")
+
+        from robot.zekeeparm import ZekeepController
+
+        self.controllers = {
+            "arm": {
+                "right_arm": ZekeepController(
+                    "right_arm", hw_yaml=hw_yaml, hardware_limits_yaml=hardware_limits_yaml
+                )
+            }
+        }
 
         if self.camera_type == "zekeep":
             from camera.zekeep_camera import ZekeepCamera
@@ -112,16 +97,7 @@ class RealRobotEnv:
             raise ValueError(f"Unsupported camera_type: {self.camera_type}")
 
     def _compose_display_image(self, frames: dict[str, np.ndarray]):
-        display_order = ["cam_left_wrist", "cam_high", "cam_right_wrist"]
-        ordered_frames = []
-
-        for cam_name in display_order:
-            if cam_name in self.camera_names and cam_name in frames:
-                ordered_frames.append(frames[cam_name])
-
-        for cam_name in self.camera_names:
-            if cam_name not in display_order and cam_name in frames:
-                ordered_frames.append(frames[cam_name])
+        ordered_frames = [frames[name] for name in ZEKEEP_CAMERA_MAP if name in frames]
 
         if not ordered_frames:
             return None
@@ -138,11 +114,7 @@ class RealRobotEnv:
         return np.concatenate(resized_frames, axis=1)
 
     def set_up(self, teleop: bool = False):
-        for arm_name, controller in self.controllers["arm"].items():
-            if self.robot_type == "zekeep":
-                controller.set_up(enable_arm=True, teleop=teleop)
-            else:
-                controller.set_up(ARM_CAN_DEV[arm_name], teleop=teleop)
+        self.controllers["arm"]["right_arm"].set_up(enable_arm=True, teleop=teleop)
 
         for cam_name, camera in self.cameras["images"].items():
             if cam_name not in self.camera_devices:
@@ -202,29 +174,8 @@ class RealRobotEnv:
                 break
 
     def get_observation(self):
-        observation = {}
-
-        if "arm" in self.controllers:
-            arm_controller = self.controllers["arm"]
-            if len(arm_controller) == 1:
-                right_arm_state = arm_controller["right_arm"].get_state()
-                observation["state"] = np.concatenate(
-                    [right_arm_state["joint_position"], [right_arm_state["gripper"]]]
-                )
-            elif len(arm_controller) == 2:
-                left_arm_state = arm_controller["left_arm"].get_state()
-                right_arm_state = arm_controller["right_arm"].get_state()
-                left_joint_and_gripper = np.concatenate(
-                    [left_arm_state["joint_position"], [left_arm_state["gripper"]]]
-                )
-                right_joint_and_gripper = np.concatenate(
-                    [right_arm_state["joint_position"], [right_arm_state["gripper"]]]
-                )
-                observation["state"] = np.concatenate([left_joint_and_gripper, right_joint_and_gripper])
-            else:
-                raise RuntimeError(f"arm controller size is {len(arm_controller)}")
-        else:
-            raise RuntimeError("No arm controller found!")
+        state = self.controllers["arm"]["right_arm"].get_state()
+        observation = {"state": np.concatenate([state["joint_position"], [state["gripper"]]])}
 
         camera_images = self.cameras["images"]
         images = {}
@@ -249,20 +200,11 @@ class RealRobotEnv:
         return observation
 
     def step(self, action: Union[list, np.ndarray]):
-        if self.single_arm:
-            assert len(action) >= 7
-            right_arm_controller = self.controllers["arm"]["right_arm"]
-            right_arm_controller.set_joint_position(action[0:6])
-            right_arm_controller.set_gripper(action[6])
-        else:
-            assert len(action) >= 14
-            left_arm_controller = self.controllers["arm"]["left_arm"]
-            left_arm_controller.set_joint_position(action[0:6])
-            left_arm_controller.set_gripper(action[6])
-
-            right_arm_controller = self.controllers["arm"]["right_arm"]
-            right_arm_controller.set_joint_position(action[7:13])
-            right_arm_controller.set_gripper(action[13])
+        if np.shape(action) != (7,) or not np.all(np.isfinite(action)):
+            raise ValueError("Zekeeparm requires 7 finite motor targets.")
+        controller = self.controllers["arm"]["right_arm"]
+        controller.set_joint_position(action[:6])
+        controller.set_gripper(action[6])
 
     def stop(self):
         self._visualizer_running = False
@@ -295,8 +237,8 @@ if __name__ == "__main__":
         robot_type="zekeep",
         visual=False,
     )
-    env.set_up()
     try:
+        env.set_up()
         while True:
             obs = env.get_observation()
             if obs is not None:

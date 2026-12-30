@@ -12,7 +12,7 @@ CHECKPOINT_DIR="${CHECKPOINT_DIR:-checkpoints/pi05_base_full_zekeep/zekeep_pick_
 
 export CUDA_VISIBLE_DEVICES="${GPU_ID}"
 
-uv run scripts/serve_policy.py \
+uv run --no-sync scripts/serve_policy.py \
     --port="${PORT}" \
     policy:checkpoint \
     --policy.config="${CONFIG_NAME}" \

@@ -5,19 +5,34 @@
 主要功能包括：
 1. 数据集加载和预处理
 2. 数据标准化
-3. 环境状态采样
-4. 辅助函数
+3. 辅助函数
 """
 
 import numpy as np
 import torch
 import os
 import h5py
-from torch.utils.data import TensorDataset, DataLoader
+from torch.utils.data import DataLoader
 import cv2
+from einops import rearrange
 
-import IPython
-e = IPython.embed
+
+DEFAULT_IMAGE_SIZE = (640, 480)  # (width, height) for dual-camera alignment and 8GB VRAM fit
+
+
+def resize_camera_image(image, image_size=DEFAULT_IMAGE_SIZE):
+    """Resize RGB/BGR HWC image to (width, height) when dimensions differ."""
+    target_w, target_h = image_size
+    if image.shape[1] != target_w or image.shape[0] != target_h:
+        return cv2.resize(image, (target_w, target_h), interpolation=cv2.INTER_AREA)
+    return image
+
+
+def get_image(image_list):
+    """Pack ordered RGB frames as a single batch for ACT inference."""
+    images = [rearrange(resize_camera_image(image), "h w c -> c h w") for image in image_list]
+    return torch.from_numpy(np.stack(images, axis=0) / 255.0).float().cuda().unsqueeze(0)
+
 
 class EpisodicDataset(torch.utils.data.Dataset):
     """情节式数据集类，用于加载和预处理机器人轨迹数据
@@ -65,6 +80,8 @@ class EpisodicDataset(torch.utils.data.Dataset):
         dataset_path = os.path.join(self.dataset_dir, f'episode_{episode_id}.hdf5')
         with h5py.File(dataset_path, 'r') as root:
             original_action_shape = root['/action'].shape
+            if len(original_action_shape) != 2 or original_action_shape[1] != 7:
+                raise ValueError(f"Expected [T, 7] motor actions in {dataset_path}, got {original_action_shape}")
             episode_len = original_action_shape[0]
             
             # 选择起始时间步
@@ -89,8 +106,7 @@ class EpisodicDataset(torch.utils.data.Dataset):
                 if image_bgr is None:
                     raise ValueError(f"Failed to decode frame {start_ts} for camera {cam_name} in {dataset_path}")
                 image_rgb = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2RGB)
-                
-                image_dict[cam_name] = image_rgb
+                image_dict[cam_name] = resize_camera_image(image_rgb)
                 
             action = root['/action'][start_ts:]
             action_len = episode_len - start_ts
@@ -149,6 +165,8 @@ def get_norm_stats(dataset_dir, num_episodes):
             # Assuming this is a numpy array
             qpos = root['/observation/state'][()]
             action = root['/action'][()]
+            if qpos.ndim != 2 or qpos.shape[1] != 7 or action.shape != qpos.shape:
+                raise ValueError(f"Expected matching [T, 7] state and action in {dataset_path}")
         
         # 将numpy数组转换为torch张量并添加到列表中
         # list(tensor[T, D]) -> tensor[N, T, D]
@@ -268,57 +286,6 @@ def load_data(dataset_dir, num_episodes, camera_names, batch_size_train, batch_s
 
     return train_dataloader, val_dataloader, norm_stats
 
-
-### 环境工具函数
-
-def sample_box_pose():
-    """采样物体的初始位姿
-    
-    Returns:
-        np.ndarray: 包含位置和四元数的姿态数组
-    """
-    # 定义位置范围
-    x_range = [0.0, 0.2]   # x方向范围
-    y_range = [0.4, 0.6]   # y方向范围
-    z_range = [0.05, 0.05] # z方向固定高度
-
-    # 在指定范围内随机采样位置
-    ranges = np.vstack([x_range, y_range, z_range])
-    cube_position = np.random.uniform(ranges[:, 0], ranges[:, 1]) # shape: (3,)
-
-    # 设置固定的朝向（四元数表示）
-    cube_quat = np.array([1, 0, 0, 0])
-    return np.concatenate([cube_position, cube_quat]) # shape: (7,)
-
-def sample_insertion_pose():
-    """采样插入任务中插销和插座的初始位姿
-    
-    Returns:
-        tuple: (插销位姿, 插座位姿)
-    """
-    # 采样插销位置
-    x_range = [0.1, 0.2]   # 插销在工作空间右侧
-    y_range = [0.4, 0.6]
-    z_range = [0.05, 0.05]
-
-    ranges = np.vstack([x_range, y_range, z_range])
-    peg_position = np.random.uniform(ranges[:, 0], ranges[:, 1]) # shape: (3,)
-
-    peg_quat = np.array([1, 0, 0, 0])
-    peg_pose = np.concatenate([peg_position, peg_quat]) # shape: (7,)
-
-    # 采样插座位置
-    x_range = [-0.2, -0.1] # 插座在工作空间左侧
-    y_range = [0.4, 0.6]
-    z_range = [0.05, 0.05]
-
-    ranges = np.vstack([x_range, y_range, z_range])
-    socket_position = np.random.uniform(ranges[:, 0], ranges[:, 1]) # shape: (3,)
-
-    socket_quat = np.array([1, 0, 0, 0])
-    socket_pose = np.concatenate([socket_position, socket_quat]) # shape: (7,)
-
-    return peg_pose, socket_pose
 
 ### 辅助函数
 

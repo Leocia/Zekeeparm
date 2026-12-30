@@ -1,94 +1,17 @@
-# Software Dependency
+# Zekeeparm ACT
 
-- Ubuntu 22.04 LTS
-- ROS Humble
+基于 [IMETA-Robotics/aloha_act](https://github.com/IMETA-Robotics/aloha_act) 和 [DETR](https://github.com/facebookresearch/detr)。
+安装与运行步骤见 [ACT 使用说明](../../src/zekeep_act/README.md)。
 
-# ACT: Action Chunking with Transformers
+[task_config.py](task_config.py) 中的 `zekeep_pick_place` 使用六个关节和一个夹爪的电机弧度。相机顺序为 `cam_right_wrist`、`cam_high`。默认读取 `data/aloha_act/zekeep_pick_place/episode_*.hdf5`，可通过 `ALOHA_DATA_DIR` 指定数据根目录。
 
-## [ACT tuning tips](https://docs.google.com/document/d/1FVIZfoALXg_ZkYKaYVh-qOlaXveq5CtvJHXkY25eYhs/edit?usp=sharing)
-  if your ACT policy is jerky or pauses in the middle of an episode, just train for longer! Success rate and smoothness can improve way after loss plateaus.
+在 Zekeeparm 根目录执行以下命令。训练会写入 `third_party/aloha_act/output/act_ckpt/act-zekeep_pick_place/`，已有训练结果时请指定独立的 `--ckpt_dir`。
 
-## Project Website: https://tonyzhaozh.github.io/aloha/
+```bash
+./tools/act.sh doctor
+./tools/act.sh train --ckpt_dir output/act_ckpt/act-zekeep_pick_place-new
+./tools/act.sh eval-dataset --episode_idx 0 --output eval_act_ep0.png
+./tools/act.sh eval-real --ckpt_name policy_best.ckpt
+```
 
-## 详细使用文档 [ALOHA ACT算法训练、推理](https://nxjux7a2aq.feishu.cn/wiki/WZX7wu1xvi31CWkwsELcMKTYngf)
-
-# 1. Software installation
-
-## 1.1 install nvidia-driver (If you haven't installed it before)
-  查看适用的nvidia-driver:
-  ```sh
-  ubuntu-drivers devices
-  ```
-
-  安装推荐的版本,比如:
-  ```sh
-  sudo apt install nvidia-driver-570
-  ```
-
-  重启电脑后, 查看驱动是否安装成功:
-  ```sh
-  nvidia-smi
-  ```
-
-## 1.2 Create conda environment:
-  ```sh
-  conda create -n aloha python=3.10
-  conda activate aloha
-  pip install -r requirements.txt
-  pip install "numpy<2"
-
-  cd detr && pip install -e .
-  ```
-
-  ### 50 series GPU
-  ```sh
-  conda create -n aloha python=3.10
-  conda activate aloha
-  pip install -r requirements_50.txt
-  pip install torch==2.8.0 torchvision==0.23.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu128
-  pip install "numpy<2"
-
-  cd detr && pip install -e .
-  ```
-
-# 2.tranning
-  ```sh
-  bash train.sh
-  ```
-
-# 3.evaluate dataset
-  ```sh
-  bash eval_dataset.sh
-  ```
-
-# 4.evaluate real robot
-## 4.1 source the ros env first, because we get model input data from rostopic.
-if you use python sdk:
-  ```sh
-  cd y1_sdk_python/y1_ros
-  source devel/setup.bash
-  ```
-if you use c++ sdk:
-  ```sh
-  cd y1_sdk
-  source devel/setup.bash
-  ```
-
-## 4.2 model inference
-  ```sh
-  bash eval_real_robot.sh
-  ```
-
-  ### 50 series GPU
-  ```sh
-    export LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libffi.so.7
-    bash eval_real_robot.sh
-    ```
-
-# QA
-1. Q:在下载resnet18模型的时候显示100%, 但会一直卡在这里？
-
-  A: 提前下载好resnet18模型
-  """sh
-  wget https://download.pytorch.org/models/resnet18-f37072fd.pth -O ~/.cache/torch/hub/checkpoints/resnet18-f37072fd.pth
-  """
+离线评估和真机推理从指定目录加载 `dataset_stats.pkl` 与策略权重。默认动作块长度为 30。真机推理使用 `zekeeparm_SDK`、双相机配置和夹爪保护。

@@ -2,21 +2,15 @@
 """
 Backbone modules.
 """
-from collections import OrderedDict
-
 import torch
-import torch.nn.functional as F
 import torchvision
 from torch import nn
 from torchvision.models._utils import IntermediateLayerGetter
-from typing import Dict, List
 
-from detr.util.misc import NestedTensor, is_main_process
+from detr.util.misc import is_main_process
 
 from .position_encoding import build_position_encoding
 
-import IPython
-e = IPython.embed
 
 class FrozenBatchNorm2d(torch.nn.Module):
     """
@@ -101,13 +95,6 @@ class BackboneBase(nn.Module):
         """前向传播，返回特征图"""
         xs = self.body(tensor)
         return xs
-        # out: Dict[str, NestedTensor] = {}
-        # for name, x in xs.items():
-        #     m = tensor_list.mask
-        #     assert m is not None
-        #     mask = F.interpolate(m[None].float(), size=x.shape[-2:]).to(torch.bool)[0]
-        #     out[name] = NestedTensor(x, mask)
-        # return out
 
 
 class Backbone(BackboneBase):
@@ -143,7 +130,7 @@ class Joiner(nn.Sequential):
     def __init__(self, backbone, position_embedding):
         super().__init__(backbone, position_embedding)
 
-    def forward(self, tensor_list: NestedTensor):
+    def forward(self, tensor_list: torch.Tensor):
         """
         前向传播函数
         Args:
@@ -156,7 +143,7 @@ class Joiner(nn.Sequential):
         # xs: 字典，键是层名称，值是特征图, 
         # 例如：{"0": [B, num_channels, H/32, W/32]}
         xs = self[0](tensor_list)
-        out: List[NestedTensor] = []
+        out = []
         pos = []
         for name, x in xs.items():
             out.append(x)

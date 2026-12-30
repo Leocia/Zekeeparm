@@ -28,7 +28,7 @@ def check(root=ROOT, *, allow_models=False):
     root = Path(root)
     # Help and invalid selections must exit before installing anything.
     for script, modules in [('setup.sh', ('ros', 'vision', 'teleop', 'all')),
-                            ('tools/install_optional.sh', ('collect', 'models', 'openpi', 'sim', 'web-sim'))]:
+                            ('tools/install_optional.sh', ('collect', 'models', 'openpi', 'sim'))]:
         for args in ([], ['--help']):
             result = subprocess.run(['bash', str(root / script), *args],
                                     check=True, capture_output=True, text=True, timeout=10)

@@ -1,4 +1,4 @@
-"""Save collected demonstrations to IMETA-compatible HDF5 format (`episode_0.hdf5`, ...)."""
+"""Save collected demonstrations to Zekeeparm HDF5 format (`episode_0.hdf5`, ...)."""
 
 import os
 import time
@@ -44,7 +44,6 @@ class H5Dataset:
         print(f"episode length: {len_episode}. Start save to hdf5 format file!")
         states = []
         velocities = []
-        efforts = []
         act_list = []
         cam_buffers = {cam_name: [] for cam_name in self.cfg.camera_cfg.camera_names}
 
@@ -52,11 +51,16 @@ class H5Dataset:
             states.append(ts.observation["state"])
             if self.cfg.robotic_arm_cfg.use_joint_velocity and "velocity" in ts.observation:
                 velocities.append(ts.observation["velocity"])
-            if self.cfg.robotic_arm_cfg.use_joint_effort and "effort" in ts.observation:
-                efforts.append(ts.observation["effort"])
             act_list.append(action)
             for cam_name in self.cfg.camera_cfg.camera_names:
                 cam_buffers[cam_name].append(np.frombuffer(ts.observation["cameras"][cam_name], dtype=np.uint8))
+
+        states = np.asarray(states, dtype=np.float32)
+        act_list = np.asarray(act_list, dtype=np.float32)
+        if states.shape != (len_episode, 7) or act_list.shape != states.shape:
+            raise ValueError("Expected matching [T, 7] states and actions.")
+        if not np.isfinite(states).all() or not np.isfinite(act_list).all():
+            raise ValueError("States and actions must contain finite motor positions.")
 
         start_time = time.time()
         vlen_dtype = h5py.vlen_dtype(np.dtype("uint8"))
@@ -69,11 +73,9 @@ class H5Dataset:
             root.attrs["units"] = "radians"
 
             obs = root.create_group("observation")
-            obs.create_dataset("state", data=np.asarray(states, dtype=np.float32))
+            obs.create_dataset("state", data=states)
             if velocities:
                 obs.create_dataset("velocity", data=np.asarray(velocities, dtype=np.float32))
-            if efforts:
-                obs.create_dataset("effort", data=np.asarray(efforts, dtype=np.float32))
 
             images = obs.create_group("images")
             for cam_name in self.cfg.camera_cfg.camera_names:
@@ -81,7 +83,7 @@ class H5Dataset:
                 for idx, buf in enumerate(cam_buffers[cam_name]):
                     ds[idx] = buf
 
-            root.create_dataset("action", data=np.asarray(act_list, dtype=np.float32))
+            root.create_dataset("action", data=act_list)
 
         # Re-scan for a free index on every save and claim it with os.link, which fails instead of
         # overwriting if the file already exists (gaps in numbering, or another collector running).

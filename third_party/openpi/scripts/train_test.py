@@ -2,19 +2,20 @@ import dataclasses
 import os
 import pathlib
 
-import pytest
-
 os.environ["JAX_PLATFORMS"] = "cpu"
 
+from openpi.models import pi0_config
 from openpi.training import config as _config
 
 from . import train
 
 
-@pytest.mark.parametrize("config_name", ["debug"])
-def test_train(tmp_path: pathlib.Path, config_name: str):
-    config = dataclasses.replace(
-        _config._CONFIGS_DICT[config_name],  # noqa: SLF001
+def test_train(tmp_path: pathlib.Path):
+    config = _config.TrainConfig(
+        name="test",
+        model=pi0_config.Pi0Config(paligemma_variant="dummy", action_expert_variant="dummy"),
+        wandb_enabled=False,
+        num_workers=0,
         batch_size=2,
         checkpoint_base_dir=str(tmp_path / "checkpoint"),
         exp_name="test",

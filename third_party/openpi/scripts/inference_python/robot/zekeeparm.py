@@ -57,7 +57,7 @@ def load_motor_limits_rad(hardware_yaml: str | Path | None = None) -> tuple[np.n
 
 
 class ZekeepController:
-    """Drop-in single-arm controller matching Y1Controller's interface for OpenPI inference."""
+    """Single-arm controller for Zekeeparm OpenPI inference."""
 
     def __init__(
         self,

@@ -10,11 +10,10 @@
 ## 一、环境安装
 
 ```bash
-bash tools/install_optional.sh openpi  # 共用 ACT、HDF5 数采和 π0.5
+bash tools/install_optional.sh collect  # 数采（含 HDF5 采集、可视化、回放）
+bash tools/install_optional.sh models   # ACT（PyTorch + DETR + zekeeparm_SDK）
 ./tools/act.sh doctor
 ```
-
-Linux x86_64 使用 PyTorch 2.7.1+cu128 和 torchvision 0.22.1+cu128。检查 `doctor` 输出的解释器和 `cuda_operation`，实际运算成功时显示 `ok`。独立 ACT 安装可用 `bash tools/install_optional.sh models`。
 
 若下载 ResNet18 权重卡住，提前手动缓存：
 
@@ -46,7 +45,7 @@ wget https://download.pytorch.org/models/resnet18-f37072fd.pth \
 ./tools/collect.sh record-h5-joy
 ```
 
-### 2.3 若已有旧 `collect.sh record` 原始目录或 LeRobot v3 数据
+### 2.3 若已有旧版 raw 目录或 LeRobot v3 数据
 
 ```bash
 ./tools/act.sh convert \

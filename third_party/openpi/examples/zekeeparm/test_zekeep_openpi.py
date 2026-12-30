@@ -261,7 +261,7 @@ def test_camera_config_and_openpi_configs() -> None:
             kw = {k.arg: k.value for k in node.keywords if k.arg}
             name_node = kw.get("name")
             if isinstance(name_node, ast.Constant) and isinstance(name_node.value, str):
-                if name_node.value.endswith("_zekeep"):
+                if name_node.value:
                     data_call = kw.get("data")
                     assert isinstance(data_call, ast.Call)
                     data_kw = {k.arg: k.value for k in data_call.keywords if k.arg}

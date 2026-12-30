@@ -20,8 +20,8 @@ usage() {
       检查 OpenPI Python 3.11 环境、uv、JAX/CUDA、zekeeparm_SDK 与配置文件；不连接真机。
 
   convert SOURCE_DIR --repo-id openpi/<数据集名> [--fps 10] [--task "任务描述"]
-      将 HDF5、原始数采目录或已有 LeRobot v3 目录转换为 OpenPI LeRobot v2.1。
-      自动将电机角度 (deg) 转换为电机弧度 (rad)，并映射 global->cam_high、wrist->cam_right_wrist。
+      将 HDF5 数采目录、旧版 raw 目录或 LeRobot v3 目录转换为 OpenPI LeRobot v2.1。
+      HDF5 默认使用电机弧度 (rad)，角度 (deg) 数据自动转为弧度。相机映射为 global->cam_high、wrist->cam_right_wrist。
       (别名：export)
 
   stats [--config-name pi05_base_full_zekeep] [--repo-id openpi/<数据集名>]
@@ -49,7 +49,7 @@ usage() {
 HELP
 }
 
-openpi_uv() {
+prepare_openpi_env() {
     local forge="${ZKEEP_MINIFORGE_DIR:-$HOME/miniforge3}"
     local openpi_env="${OPENPI_CONDA_ENV:-$forge/envs/openpi}"
     if [[ -d "$openpi_env/bin" ]]; then
@@ -62,6 +62,10 @@ openpi_uv() {
         printf '未找到 uv；请先运行：bash tools/install_optional.sh openpi\n' >&2
         exit 1
     }
+}
+
+openpi_uv() {
+    prepare_openpi_env
     (cd "$openpi_dir" && uv "$@")
 }
 
@@ -243,9 +247,10 @@ print(json.dumps(info, ensure_ascii=False, indent=2))
         ;;
     rtc)
         if has_option --help "$@" || has_option -h "$@"; then
-            openpi_uv run --no-sync python scripts/inference_python/y1_openpi_inference_rtc.py --help
+            openpi_uv run --no-sync python scripts/inference_python/zekeep_rtc.py --help
             exit 0
         fi
+        prepare_openpi_env
         exec bash "$openpi_dir/scripts/inference_python/zekeep_inference_rtc.sh" "$@"
         ;;
     bind-cameras)

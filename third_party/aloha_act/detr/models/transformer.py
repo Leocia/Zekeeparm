@@ -8,14 +8,12 @@ DETR Transformer类。
     * 解码器返回所有解码层的激活栈
 """
 import copy
-from typing import Optional, List
+from typing import Optional
 
 import torch
 import torch.nn.functional as F
 from torch import nn, Tensor
 
-import IPython
-e = IPython.embed
 
 
 class Transformer(nn.Module):

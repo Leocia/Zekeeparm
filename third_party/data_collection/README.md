@@ -1,119 +1,22 @@
-# Software Dependency
+# Zekeeparm HDF5 数采
 
-- Ubuntu 22.04 LTS
-- ROS2 Humble
+安装与设备配置见 [数采说明](../../src/zekeep_embodied/README.md)。以下命令均在 Zekeeparm 根目录运行。
 
-# 1. Software installation
-## create conda environment:
-  ```sh
-  conda env create -f conda_environment.yaml
-  conda activate imeta_data_collection
-  pip install "numpy<2"
-  ```
+| 采集方式 | 命令 | 默认配置 |
+| --- | --- | --- |
+| 主从臂，Python SDK | `./tools/collect.sh record-h5` | [zekeep_master_slave.yaml](cfg/zekeep_master_slave.yaml) |
+| 手柄，Python SDK | `./tools/collect.sh record-h5-joy` | [zekeep_joystick.yaml](cfg/zekeep_joystick.yaml) |
+| ROS 2 只读监听 | `./tools/collect.sh record-h5-ros` | [zekeep_ros.yaml](cfg/zekeep_ros.yaml) |
 
-# 2. Data collection:
+手柄默认使用 [笛卡尔配置](cfg/zikway_cartesian.yaml)，也可指定 [关节配置](cfg/zikway.yaml)。
+双相机共用 [record.yaml](../../src/zekeep_embodied/configs/record.yaml)。录制前核对任务描述、采样率和目标目录。
 
-## Data Collection KeyBoard usage:
+每条示范按 `S` 开始、`E` 保存、`R` 重录、`Q` 退出。默认输出到 `data/aloha_act/zekeep_pick_place/`。文件中的 `/observation/state` 和 `/action` 均为 `[T, 7]` 电机弧度，双相机 JPEG 存在 `/observation/images` 下。
 
-| KeyBoard | Description                      |
-| -------- | -------------------------------- |
-| S(s)     | Start collect current episode    |  
-| E(e)     | End and save current episode     |
-| R(r)     | Restart collect current episode  |
-| Q(q)     | exit
+```bash
+./tools/collect.sh doctor
+./tools/collect.sh visualize-h5 --dataset_dir data/aloha_act/zekeep_pick_place --episode_idx 0 --fps 10
+./tools/collect.sh replay-h5 --dataset_dir data/aloha_act/zekeep_pick_place --episode_idx 0 --fps 10
+```
 
-## collecte data with hdf5 format
-
-source the ros env first, because we use rosmsg in data collection. 
-if you use python sdk:
-  ```sh
-  cd y1_sdk_python/y1_ros2/
-  source install/setup.bash
-  ```
-if you use c++ sdk:
-  ```sh
-  cd y1_sdk/
-  source install/setup.bash
-  ```
-
-if you have only one master arm: 
-
-`python -m scripts.record_data config_file=cfg/one_master.yaml`
-
-if you have two master arms:  
-`python -m scripts.record_data config_file=cfg/two_master.yaml`
-
-if you have one master and one slave arm:  
-`python -m scripts.record_data config_file=cfg/one_master_slave.yaml`
-
-if you have two master and two slave arm:  
-`python -m scripts.record_data config_file=cfg/two_master_slave.yaml`
-
-## 参数配置
-以two_master_slave.yaml配置为例解释:
-
-| param            |  value           | Description           |
-| ---------------- | ---------------- | ----------------------------- |
-| task_description | "pick and place" | Language prompts for tasks    |
-| num_episodes     |       100        | Number of episodes to collect |
-| save_rate        |       30         | Save data rate, Unit: hz      |
-
-### hdf5_cfg
-
-| param        | value            | Description              |
-| ------------ | ---------------- | ------------------------ |
-| save_as_h5   | True             | save data as hdf5 format |
-| dataset_dir  | "data/"          | save data directory      |
-| task_name    | "two_arm_teleop" | save directory name      |
-
-### lerobot_dataset_cfg
-
-| param                  | value                | Description                             |
-| ---------------------- | ---------------------| --------------------------------------- |
-| save_as_lerobot        | True                 | save data as LeRobotDataset v2.1 format |
-| repo_id                | "y1/two_arm_teleop"  | repository id                           |
-| robot_type             | "y1"                 | robot type                              |
-
-### robotic_arm_cfg
-
-| param                  | value                            | Description                           |
-| ---------------------- | -------------------------------- | ------------------------------------- |
-| collection_type        | "two_master_slave"               | collection type                       |
-| master_arm_right_topic | "/master_arm_right/joint_states" | right master arm joint state feedback |
-| puppet_arm_right_topic | "/puppet_arm_right/joint_states" | right puppet arm joint state feedback |
-| master_arm_left_topic  | "/master_arm_left/joint_states"  | left master arm joint state feedback  |
-| puppet_arm_left_topic  | "/puppet_arm_left/joint_states"  | left puppet arm joint state feedback  |
-
-### camera_cfg
-
-| param           | value                                               | Description                            |
-| --------------- | --------------------------------------------------- | -------------------------------------- | 
-| camera_names    | ["cam_right_wrist", "cam_front", "came_left_wrist"] | Names of cameras at different location |
-| img_right_topic | "/camera_right/color/image_raw"                     | right wrist camera rgb image topic     |
-| img_left_topic  | "/camera_left/color/image_raw"                      | left wrist camera rgb image topic      |
-| img_front_topic | "/camera_front/color/image_raw"                     | front camera rgb image topic           |
-
-
-# 3. Data visualization
-## 3.1 visualize hdf5 data:
-
-  ```sh
-  python -m scripts.visualize_h5_episode --dataset_dir data/pick_and_place/ --episode_idx 0
-  ```
-
-## 3.2 replay data:
-  ```sh
-  ## single arm data
-  python scripts/replay_data.py --dataset_dir data/test/ --episode_idx 0 --single_arm True
-  
-  ## two arm data
-  python scripts/replay_data.py --dataset_dir data/test/ --episode_idx 0
-  ```
-
-# you can use h5dump to view hdf5 data: 
-Show only the file structure (no data):  
-  ```sh
-  sudo apt install hdf5-tools
-  
-  h5dump -H example.h5
-  ```
+回放使用 SDK 控制真机。采集和回放的关节限位来自 [zekeep_hardware.yaml](../../src/zekeep_bringup/config/zekeep_hardware.yaml)。

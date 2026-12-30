@@ -14,7 +14,7 @@ EPISODE_IDX="${EPISODE_IDX:-0}"
 OUTPUT_PNG="${OUTPUT_PNG:-eval_dataset.png}"
 
 CMD=(
-  uv run scripts/eval_dataset.py policy:checkpoint
+  uv run --no-sync scripts/eval_dataset.py policy:checkpoint
   --policy.config="${CONFIG_NAME}"
   --policy.dir="${CHECKPOINT_DIR}"
   --episode-idx="${EPISODE_IDX}"

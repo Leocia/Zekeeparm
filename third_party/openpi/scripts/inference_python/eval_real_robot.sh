@@ -21,7 +21,7 @@ CAMERA_TYPE="${CAMERA_TYPE:-zekeep}"
 CONTROL_FREQUENCY="${CONTROL_FREQUENCY:-10}"
 
 CMD=(
-  uv run scripts/inference_python/eval_real_robot.py
+  uv run --no-sync scripts/inference_python/eval_real_robot.py
   --robot-type="${ROBOT_TYPE}"
   --camera-type="${CAMERA_TYPE}"
   --control-frequency="${CONTROL_FREQUENCY}"

@@ -3,29 +3,17 @@ from __future__ import annotations
 
 import argparse
 import signal
-import sys
 import threading
 import time
 from collections import deque
-from pathlib import Path
 
 import numpy as np
 from openpi_client import websocket_client_policy
 
-FILE_DIR = Path(__file__).resolve().parent
-TRAIN_DEPLOY_ALIGNMENT_DIR = FILE_DIR.parents[1]
-COMMON_DIR = TRAIN_DEPLOY_ALIGNMENT_DIR / "common"
-COMMON_ENV_DIR = COMMON_DIR / "env"
-
-for path in (FILE_DIR, COMMON_DIR, COMMON_ENV_DIR):
-    path_str = str(path)
-    if path_str not in sys.path:
-        sys.path.insert(0, path_str)
-
 from real_robot_env import RealRobotEnv
 
 
-DEFAULT_CAMERA_NAMES = ["cam_high", "cam_right_wrist", "cam_left_wrist"]
+DEFAULT_CAMERA_NAMES = ["cam_high", "cam_right_wrist"]
 
 
 shutdown_event = threading.Event()
@@ -42,7 +30,7 @@ rtc_prev_chunk: np.ndarray | None = None
 class StreamActionBuffer:
     """Action chunk buffer with optional overlap smoothing."""
 
-    def __init__(self, *, max_chunks: int = 10, state_dim: int = 14, smooth_method: str = "temporal"):
+    def __init__(self, *, max_chunks: int = 10, state_dim: int = 7, smooth_method: str = "temporal"):
         self.max_chunks = max(1, int(max_chunks))
         self.state_dim = int(state_dim)
         self.smooth_method = str(smooth_method)
@@ -132,23 +120,23 @@ def install_signal_handler() -> None:
 def add_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--prompt", default="fold the towel")
-    parser.add_argument("--single_arm", action="store_true")
-    parser.add_argument("--robot_type", choices=["zekeep", "imeta_y1"], default="zekeep")
+    parser.add_argument("--prompt", default="把红色方块放入托盘")
+    parser.add_argument("--single_arm", action="store_true", default=True, help="Zekeeparm uses one arm.")
+    parser.add_argument("--robot_type", choices=["zekeep"], default="zekeep")
     parser.add_argument("--camera_type", choices=["zekeep", "v4l2", "orbbec"], default="zekeep")
     parser.add_argument("--camera_names", nargs="+", default=DEFAULT_CAMERA_NAMES)
     parser.add_argument("--record_config", default=None)
     parser.add_argument("--hw_yaml", default=None)
     parser.add_argument("--visual", action="store_true")
     parser.add_argument("--visual_fps", type=float, default=30.0)
-    parser.add_argument("--control_frequency", type=float, default=30.0)
+    parser.add_argument("--control_frequency", type=float, default=10.0)
     parser.add_argument("--inference_rate", type=float, default=4.0)
-    parser.add_argument("--chunk_size", type=int, default=50)
+    parser.add_argument("--chunk_size", type=int, default=30)
     parser.add_argument("--max_publish_step", type=int, default=10000000)
-    parser.add_argument("--init_state", nargs="*", type=float, help="Optional 7D/14D init state")
+    parser.add_argument("--init_state", nargs="*", type=float, help="Optional 7D init state")
     parser.add_argument("--interpolation", action="store_true")
     parser.add_argument("--interp_steps", type=int, default=10)
-    parser.add_argument("--interp_frequency", type=float, default=300.0)
+    parser.add_argument("--interp_frequency", type=float, default=100.0)
     parser.add_argument("--latency_k", type=int, default=8)
     parser.add_argument("--min_smooth_steps", type=int, default=8)
     parser.add_argument("--buffer_max_chunks", type=int, default=10)
@@ -356,12 +344,12 @@ def main():
     global rtc_prev_chunk
 
     parser = argparse.ArgumentParser(
-        description="Y1 RTC inference with async chunk inference and buffered real-time execution."
+        description="OpenPI RTC client for asynchronous inference and buffered robot control."
     )
     add_args(parser)
     args = parser.parse_args()
     print("args:", vars(args))
-    
+
     install_signal_handler()
 
     runtime = RealRobotEnv(
@@ -374,30 +362,27 @@ def main():
         record_config=args.record_config,
         hw_yaml=args.hw_yaml,
     )
-    runtime.set_up()
-    if args.init_state is not None:
-        target = np.asarray(args.init_state, dtype=float)
-        expected_dim = 7 if args.single_arm else 14
-        if target.shape[0] != expected_dim:
-            raise ValueError(f"--init_state expects {expected_dim} values, got {target.shape[0]}")
-        runtime.step(target)
-        time.sleep(3.0)
+    if args.init_state is not None and (len(args.init_state) != 7 or not np.all(np.isfinite(args.init_state))):
+        parser.error("--init_state expects 7 finite values")
 
-    policy = websocket_client_policy.WebsocketClientPolicy(args.host, args.port)
-    print("Server metadata:", policy.get_server_metadata())
-
-    execute_horizon = args.chunk_size if args.rtc_execute_horizon is None else args.rtc_execute_horizon
-    execute_horizon = max(1, min(int(execute_horizon), int(args.rtc_model_chunk_size)))
-
-    state_dim = 7 if args.single_arm else 14
-    stream_buffer = StreamActionBuffer(
-        max_chunks=args.buffer_max_chunks,
-        state_dim=state_dim,
-        smooth_method="raw" if args.rtc_disable_smoothing else "temporal",
-    )
     inference_thread: threading.Thread | None = None
-
     try:
+        runtime.set_up()
+        if args.init_state is not None:
+            runtime.step(np.asarray(args.init_state, dtype=float))
+            time.sleep(3.0)
+
+        policy = websocket_client_policy.WebsocketClientPolicy(args.host, args.port)
+        print("Server metadata:", policy.get_server_metadata())
+
+        execute_horizon = args.chunk_size if args.rtc_execute_horizon is None else args.rtc_execute_horizon
+        execute_horizon = max(1, min(int(execute_horizon), int(args.rtc_model_chunk_size)))
+
+        stream_buffer = StreamActionBuffer(
+            max_chunks=args.buffer_max_chunks,
+            smooth_method="raw" if args.rtc_disable_smoothing else "temporal",
+        )
+
         initial_observation = None
         while initial_observation is None and not shutdown_event.is_set():
             initial_observation = runtime.get_observation()

@@ -31,6 +31,8 @@ def load_hdf5(dataset_dir, dataset_name):
                 frames.append(img)
             image_dict[cam_name] = frames
         action = root["/action"][()]
+        if joint_position.ndim != 2 or joint_position.shape[1] != 7 or action.shape != joint_position.shape:
+            raise ValueError("Expected matching [T, 7] states and actions.")
 
     return joint_position, image_dict, action
 

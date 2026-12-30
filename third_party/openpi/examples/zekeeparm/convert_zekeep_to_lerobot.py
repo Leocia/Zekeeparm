@@ -1,9 +1,11 @@
-"""Convert Zekeeparm raw episodes or LeRobot v3 datasets to OpenPI LeRobot v2.1 format.
+"""Convert Zekeeparm demonstrations to OpenPI LeRobot v2.1 format.
 
 Supports:
-  1. Zekeeparm raw capture directories (from `./tools/collect.sh record` / `record-leader`):
+  1. HDF5 directories from `./tools/collect.sh record-h5`, `record-h5-joy` or `record-h5-ros`:
+     `episode_*.hdf5` with motor positions in radians by default.
+  2. Legacy Zekeeparm raw capture directories:
      `episode_*/episode.json`, `frames.jsonl`, `global/*.png`, `wrist/*.png`
-  2. Existing Zekeeparm ACT / LeRobot v3 dataset directories:
+  3. Existing Zekeeparm LeRobot v3 dataset directories:
      `meta/info.json`, `data/**/*.parquet`, `videos/**/*.mp4`, optional `capture_provenance.json`
 
 Units & coordinate convention:
@@ -11,13 +13,13 @@ Units & coordinate convention:
   - OpenPI v2.1 & `zekeeparm_SDK.actuator.RebotArm` use raw motor radians.
   - With `input_units="auto"` (default), degrees are converted to radians via `np.deg2rad`.
 
-Camera mapping (matching OpenPI `AlohaInputs`):
+Camera mapping (matching `ZekeepInputs`):
   - `global` -> `cam_high` (`base_0_rgb`)
   - `wrist`  -> `cam_right_wrist` (`right_wrist_0_rgb`)
 
 Example usage:
   uv run examples/zekeeparm/convert_zekeep_to_lerobot.py \
-      --config.source-dir /path/to/raw_or_v3 \
+      --config.source-dir /path/to/zekeep_pick_place \
       --config.repo-id openpi/zekeep_pick_place
 """
 
@@ -46,7 +48,6 @@ CAMERA_NAME_MAP = {
     "wrist": "cam_right_wrist",
     "cam_high": "cam_high",
     "cam_right_wrist": "cam_right_wrist",
-    "cam_left_wrist": "cam_left_wrist",
 }
 
 
@@ -54,11 +55,11 @@ CAMERA_NAME_MAP = {
 class DatasetConfig:
     source_dir: Path
     repo_id: str
-    # Target FPS; if None, automatically inherits from source episode/dataset metadata.
+    # Target FPS. Defaults to 10 for HDF5 and the source metadata FPS for raw or LeRobot v3.
     fps: int | None = None
     # Override task prompt for all frames; if None, uses per-episode task description.
     task: str | None = None
-    # Source state/action units: "auto" reads episode.json / capture_provenance.json.
+    # Source state/action units. "auto" reads source metadata and defaults to radians for HDF5.
     input_units: Literal["auto", "degrees", "radians"] = "auto"
     # Allow converting simulated raw episodes.
     allow_simulated: bool = False

@@ -10,8 +10,6 @@ from .transformer import build_transformer, TransformerEncoder, TransformerEncod
 
 import numpy as np
 
-import IPython
-e = IPython.embed
 
 
 def reparametrize(mu, logvar):
@@ -187,90 +185,6 @@ class DETRVAE(nn.Module):
         return a_hat, is_pad_hat, [mu, logvar]
 
 
-class CNNMLP(nn.Module):
-    """CNN+MLP基线模型"""
-    def __init__(self, backbones, state_dim, camera_names):
-        """初始化模型
-        Args:
-            backbones: 主干网络列表
-            state_dim: 状态维度
-            camera_names: 相机名称列表
-        """
-        super().__init__()
-        self.camera_names = camera_names
-        self.action_head = nn.Linear(1000, state_dim)
-        
-        if backbones is not None:
-            self.backbones = nn.ModuleList(backbones)
-            backbone_down_projs = []
-            for backbone in backbones:
-                down_proj = nn.Sequential(
-                    nn.Conv2d(backbone.num_channels, 128, kernel_size=5),
-                    nn.Conv2d(128, 64, kernel_size=5),
-                    nn.Conv2d(64, 32, kernel_size=5)
-                )
-                backbone_down_projs.append(down_proj)
-            self.backbone_down_projs = nn.ModuleList(backbone_down_projs)
-
-            mlp_in_dim = 768 * len(backbones) + 14
-            self.mlp = mlp(input_dim=mlp_in_dim, hidden_dim=1024, output_dim=14, hidden_depth=2)
-        else:
-            raise NotImplementedError
-
-    def forward(self, qpos, image, env_state, actions=None):
-        """前向传播
-        Args:
-            qpos: 机器人关节位置
-            image: 图像输入
-            env_state: 环境状态
-            actions: 动作序列
-        Returns:
-            预测的动作
-        """
-        is_training = actions is not None
-        bs, _ = qpos.shape
-        
-        # 处理多相机图像特征
-        all_cam_features = []
-        for cam_id, cam_name in enumerate(self.camera_names):
-            features, pos = self.backbones[cam_id](image[:, cam_id])
-            features = features[0]
-            pos = pos[0]
-            all_cam_features.append(self.backbone_down_projs[cam_id](features))
-            
-        # 展平特征
-        flattened_features = []
-        for cam_feature in all_cam_features:
-            flattened_features.append(cam_feature.reshape([bs, -1]))
-        flattened_features = torch.cat(flattened_features, axis=1)
-        
-        # 合并特征和机器人状态
-        features = torch.cat([flattened_features, qpos], axis=1)
-        a_hat = self.mlp(features)
-        return a_hat
-
-
-def mlp(input_dim, hidden_dim, output_dim, hidden_depth):
-    """构建MLP网络
-    Args:
-        input_dim: 输入维度
-        hidden_dim: 隐藏层维度
-        output_dim: 输出维度
-        hidden_depth: 隐藏层数量
-    Returns:
-        MLP网络
-    """
-    if hidden_depth == 0:
-        mods = [nn.Linear(input_dim, output_dim)]
-    else:
-        mods = [nn.Linear(input_dim, hidden_dim), nn.ReLU(inplace=True)]
-        for i in range(hidden_depth - 1):
-            mods += [nn.Linear(hidden_dim, hidden_dim), nn.ReLU(inplace=True)]
-        mods.append(nn.Linear(hidden_dim, output_dim))
-    trunk = nn.Sequential(*mods)
-    return trunk
-
-
 def build_encoder(args):
     """构建编码器
     Args:
@@ -301,7 +215,7 @@ def build(args):
     Returns:
         DETR-VAE模型
     """
-    state_dim = args.state_dim # TODO hardcode
+    state_dim = args.state_dim
     
     # From image
     backbones = []
@@ -329,34 +243,6 @@ def build(args):
     # p.numel(): 返回张量p中的元素总数
     # model.parameters(): 返回模型中所有参数的迭代器
     # if p.requires_grad: 只计算需要梯度的参数（即可训练的参数）
-    n_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print("number of parameters: %.2fM" % (n_parameters/1e6,))
-
-    return model
-
-def build_cnnmlp(args):
-    """构建CNN-MLP基线模型
-    Args:
-        args: 配置参数
-    Returns:
-        CNN-MLP模型
-    """
-    state_dim = 14 # TODO hardcode
-
-    # From state
-    # backbone = None # from state for now, no need for conv nets
-    # From image
-    backbones = []
-    for _ in args.camera_names:
-        backbone = build_backbone(args)
-        backbones.append(backbone)
-
-    model = CNNMLP(
-        backbones,
-        state_dim=state_dim,
-        camera_names=args.camera_names,
-    )
-
     n_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print("number of parameters: %.2fM" % (n_parameters/1e6,))
 

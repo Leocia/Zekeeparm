@@ -36,7 +36,7 @@ BUFFER_MAX_CHUNKS="${BUFFER_MAX_CHUNKS:-10}"
 INIT_STATE="${INIT_STATE:-}"
 
 CMD=(
-  uv run --no-sync python y1_openpi_inference_rtc.py
+  uv run --no-sync python zekeep_rtc.py
   --host "${HOST}"
   --port "${PORT}"
   --prompt "${PROMPT}"

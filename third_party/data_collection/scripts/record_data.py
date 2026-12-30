@@ -1,28 +1,16 @@
-"""
-record data.
-
-example:
-  python -m scripts.record_data config_file=cfg/one_master.yaml
-
-"""
+"""Collect Zekeeparm demonstrations using a YAML profile and optional overrides."""
 
 from omegaconf import OmegaConf
-from utils.data_collection_cfg import DataCollectionCfg, build_config
+
 from utils.data_collection import DataCollection
+from utils.data_collection_cfg import build_config
+
 
 def main():
-  # build data collection config
-  cfg: DataCollectionCfg = build_config()
-  print("cfg:\n",OmegaConf.to_yaml(cfg))
-  
-  # build DataCollection object
-  data_collection = DataCollection(cfg)
-  
-  # start collection
-  data_collection.run()
+    cfg = build_config()
+    print("cfg:\n", OmegaConf.to_yaml(cfg))
+    DataCollection(cfg).run()
 
-  # destroy node
-  data_collection.destroy_node()
 
-if __name__ == '__main__':
-  main()
+if __name__ == "__main__":
+    main()

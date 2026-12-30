@@ -5,16 +5,15 @@ source "$workspace_dir/tools/environment.sh"
 module="${1:-help}"
 case "$module" in
   help|-h|--help)
-    printf '%s\n' '用法：bash tools/install_optional.sh collect|models|openpi|sim|web-sim' \
+    printf '%s\n' '用法：bash tools/install_optional.sh collect|models|openpi|sim' \
       '按需安装依赖；不会下载模型权重、连接设备或执行 sudo。' \
       'collect：轻量 HDF5 数采环境（无 PyTorch，仅 pyserial/h5py/SDK；若已装 openpi 或 models 则可直接共用无需另装）。' \
       'models：ACT + HDF5 数采二合一环境（PyTorch + DETR + pyserial + zekeeparm_SDK，不用 π0.5 时只装这 1 个）。' \
       'openpi：单环境通吃（π0/π0.5 + ACT + HDF5 数采 + zekeeparm_SDK，客户机全功能只需装这 1 个）。' \
       'sim：先运行 bash setup.sh ros，再安装 ROS MuJoCo。' \
-      'web-sim：独立网页仿真，使用系统 Python venv 和 Node.js 22+/npm。' \
       '完整步骤与系统依赖：docs/INSTALL_PORTABLE.md；apps/ 独立交付，不随 GitHub 发布。'
     exit 0 ;;
-  collect|models|openpi|sim|web-sim|studio) ;;
+  collect|models|openpi|sim|studio) ;;
   *) printf '未知选装模块：%s\n' "$module" >&2; exit 2 ;;
 esac
 [[ $# -eq 1 ]] || { printf '每次只接受一个选装模块。\n' >&2; exit 2; }
@@ -23,7 +22,7 @@ if [[ "$module" == studio && ! -f apps/studio/environment.yml ]]; then
   printf 'Studio 未随 GitHub 仓库发布；请先另行准备 apps/studio 源码。\n' >&2
   exit 1
 fi
-if [[ "$module" == web-sim || "$module" == studio ]]; then
+if [[ "$module" == studio ]]; then
   for tool in node npm; do
     command -v "$tool" >/dev/null || { printf '先在当前终端安装 Node.js 和 npm：缺少 %s\n' "$tool" >&2; exit 1; }
   done
@@ -58,7 +57,7 @@ case "$module" in
     "$conda" run --no-capture-output -p "$prefix" python -m pip install \
       torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128
     "$conda" run --no-capture-output -p "$prefix" python -m pip install \
-      "numpy<2" h5py omegaconf pynput pyserial einops opencv-python matplotlib scikit-learn pyyaml packaging ipython pyquaternion motorbridge==0.6.1 \
+      "numpy<2" h5py omegaconf pynput pyserial einops opencv-python matplotlib scikit-learn pyyaml tqdm pyarrow motorbridge==0.6.1 \
       -e third_party/aloha_act/detr
     "$conda" run --no-capture-output -p "$prefix" python -m pip install -e zekeeparm_SDK
     "$conda" run --no-capture-output -p "$prefix" python -c \
@@ -104,13 +103,6 @@ PY
     python -m pip install mujoco==3.10.0
     python -m pip check
     python -m colcon build --base-paths src --packages-select zekeep_sim --symlink-install
-    ;;
-  web-sim)
-    node -e 'if (Number(process.versions.node.split(".")[0]) < 22) { console.error("需要 Node.js 22+"); process.exit(1); }'
-    /usr/bin/python3 -m venv web_mujoco/.venv
-    web_mujoco/.venv/bin/python -m pip install -r web_mujoco/requirements.txt
-    export PATH="$workspace_dir/web_mujoco/.venv/bin:$PATH"
-    (cd web_mujoco && npm ci --engine-strict && npm run build)
     ;;
   studio)
     [[ -x "$conda" ]] || { printf '缺少 Conda：%s\n' "$conda" >&2; exit 1; }

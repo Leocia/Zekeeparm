@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert Zekeeparm raw episodes (collect.sh) or LeRobot v3 datasets to aloha_act HDF5 format.
+"""Convert Zekeeparm legacy raw episodes or LeRobot v3 datasets to aloha_act HDF5 format.
 
 Output layout per episode (`episode_0.hdf5`, `episode_1.hdf5`, ...):
   /observation/state            float32 [T, 7]  raw motor radians [j1..j6, gripper]
@@ -22,7 +22,6 @@ CAMERA_NAME_MAP = {
     "wrist": "cam_right_wrist",
     "cam_high": "cam_high",
     "cam_right_wrist": "cam_right_wrist",
-    "cam_left_wrist": "cam_left_wrist",
 }
 
 
@@ -83,6 +82,7 @@ def _write_episode_hdf5(
     vlen_u8 = h5py.vlen_dtype(np.dtype("uint8"))
     with h5py.File(out_path, "w") as root:
         root.attrs["sim"] = False
+        root.attrs["units"] = "radians"
         if task:
             root.attrs["task"] = task
         obs = root.create_group("observation")

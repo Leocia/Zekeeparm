@@ -1,10 +1,4 @@
-"""Zekeeparm + IMETA-compatible HDF5 data collectors.
-
-Supports:
-  - `zekeep_master_slave`: pure Python SDK (Zhongling leader + Zekeeparm RebotArm + record.yaml dual cameras)
-  - `zekeep_ros`: ROS 2 Humble observer for Zekeeparm driver/joystick + record.yaml dual cameras
-  - `one_master` / `two_master` / `one_master_slave` / `two_master_slave`: upstream IMETA-Y1 ROS 2 mode
-"""
+"""HDF5 collection for Zekeeparm using SDK master-slave, SDK joystick or ROS 2 observation."""
 
 from __future__ import annotations
 
@@ -24,7 +18,6 @@ from utils.key_handle import init_keyboard_listener
 
 WORKSPACE_ROOT = Path(__file__).resolve().parents[3]
 EMBODIED_SRC_DIR = WORKSPACE_ROOT / "src" / "zekeep_embodied" / "src"
-TELEOP_SRC_DIR = WORKSPACE_ROOT / "src" / "zekeep_teleop" / "src"
 DEFAULT_RECORD_YAML = WORKSPACE_ROOT / "src" / "zekeep_embodied" / "configs" / "record.yaml"
 DEFAULT_HARDWARE_YAML = WORKSPACE_ROOT / "src" / "zekeep_bringup" / "config" / "zekeep_hardware.yaml"
 DEFAULT_TELEOP_YAML = WORKSPACE_ROOT / "src" / "zekeep_teleop" / "configs" / "zhongling_b601_teleop.yaml"
@@ -41,7 +34,6 @@ LEADER_JOINT_NAMES = (
 )
 CAMERA_NAME_TO_RECORD_KEY = {
     "cam_high": "global",
-    "cam_front": "global",
     "cam_right_wrist": "wrist",
     "global": "global",
     "wrist": "wrist",
@@ -126,7 +118,7 @@ def _encode_jpeg_bytes(bgr: np.ndarray) -> bytes:
 
 
 class _BaseCollector:
-    """Shared IMETA `[S]/[E]/[R]/[Q]` episode collection loop."""
+    """Shared `[S]/[E]/[R]/[Q]` episode collection loop."""
 
     def __init__(self, cfg: DataCollectionCfg):
         self.cfg = cfg
@@ -195,8 +187,6 @@ class _BaseCollector:
             obs["state"] = np.asarray(frame["state"], dtype=np.float32)
             if self.cfg.robotic_arm_cfg.use_joint_velocity and "velocity" in frame:
                 obs["velocity"] = np.asarray(frame["velocity"], dtype=np.float32)
-            if self.cfg.robotic_arm_cfg.use_joint_effort and "effort" in frame:
-                obs["effort"] = np.asarray(frame["effort"], dtype=np.float32)
             obs["cameras"] = frame["cameras"]
 
             ts = SimpleNamespace(observation=obs)
@@ -212,13 +202,13 @@ class _BaseCollector:
         return timesteps, actions
 
     def run(self):
-        if self.cfg.num_episodes < 1:
-            raise ValueError("num_episodes must be greater than 0")
-
-        h5_dataset = H5Dataset(self.cfg)
-        listener, events = init_keyboard_listener()
-        count = 0
+        listener = None
         try:
+            if self.cfg.num_episodes < 1:
+                raise ValueError("num_episodes must be greater than 0")
+            h5_dataset = H5Dataset(self.cfg)
+            listener, events = init_keyboard_listener()
+            count = 0
             while count < self.cfg.num_episodes:
                 print(f"Press key [S] to start record {count + 1}th episode! (Press [Q] to exit)")
                 while not events["start_recording"]:
@@ -617,7 +607,7 @@ class ZekeepRosCollector(_BaseCollector):
 
 
 def DataCollection(cfg: DataCollectionCfg):
-    """Factory matching upstream `DataCollection(cfg)` entry signature."""
+    """Select a Zekeeparm collection mode."""
     ctype = cfg.robotic_arm_cfg.collection_type
     if ctype == "zekeep_master_slave":
         return ZekeepMasterSlaveCollector(cfg)

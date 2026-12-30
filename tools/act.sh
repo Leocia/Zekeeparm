@@ -57,6 +57,7 @@ esac
 
 resolve_act_python() {
     local forge="${ZKEEP_MINIFORGE_DIR:-$HOME/miniforge3}"
+    local conda_root="${ZKEEP_MINICONDA_DIR:-$HOME/miniconda3}"
     local candidate
     if [[ -n "${ACT_PYTHON:-}" ]]; then
         printf '%s\n' "$ACT_PYTHON"
@@ -64,13 +65,29 @@ resolve_act_python() {
     fi
     for candidate in \
         "$workspace_dir/third_party/openpi/.venv/bin/python" \
-        "$forge/envs/act/bin/python"; do
-        if [[ -x "$candidate" ]] && env -u PYTHONHOME PYTHONNOUSERSITE=1 "$candidate" -c 'import torch, h5py' 2>/dev/null; then
+        "$forge/envs/act/bin/python" \
+        "$conda_root/envs/zekeeparm/bin/python"; do
+        if [[ -x "$candidate" ]] && env -u PYTHONHOME PYTHONNOUSERSITE=1 \
+            PYTHONPATH="$aloha_dir:${PYTHONPATH:-}" \
+            LD_LIBRARY_PATH="$(dirname "$(dirname "$candidate")")/lib:${LD_LIBRARY_PATH:-}" \
+            "$candidate" -c 'import torch, h5py, detr; assert (not torch.cuda.is_available()) or (torch.zeros(1, device="cuda") + 1).item() == 1' 2>/dev/null; then
             printf '%s\n' "$candidate"
             return 0
         fi
     done
     printf '%s\n' "$forge/envs/act/bin/python"
+}
+
+export_act_env() {
+    local runtime="$1"
+    local env_lib
+    env_lib="$(dirname "$(dirname "$runtime")")/lib"
+    export PATH="$(dirname "$runtime"):$PATH"
+    export PYTHONNOUSERSITE=1
+    export PYTHONPATH="$aloha_dir:${PYTHONPATH:-}"
+    if [[ -d "$env_lib" ]]; then
+        export LD_LIBRARY_PATH="$env_lib:${LD_LIBRARY_PATH:-}"
+    fi
 }
 
 act_python() {
@@ -80,7 +97,7 @@ act_python() {
         printf '未找到 ACT Python：%s；请先运行 bash tools/install_optional.sh openpi 或 models\n' "$runtime" >&2
         exit 1
     }
-    export PYTHONNOUSERSITE=1
+    export_act_env "$runtime"
     (cd "$aloha_dir" && "$runtime" "$@")
 }
 
@@ -156,6 +173,11 @@ if any(isinstance(value, str) and value.startswith("error:") for value in info.v
         ;;
     convert)
         resolve_path_args "$PWD" "$@"
+        # LeRobot v3 requires PyArrow, which may only be present in the OpenPI environment.
+        converter="$workspace_dir/third_party/openpi/.venv/bin/python"
+        if [[ -z "${ACT_PYTHON:-}" && -x "$converter" ]] && "$converter" -c 'import cv2, h5py, pyarrow' 2>/dev/null; then
+            ACT_PYTHON="$converter"
+        fi
         act_python convert_zekeep_to_hdf5.py "${RESOLVED_ARGS[@]}"
         ;;
     train)
@@ -165,8 +187,7 @@ if any(isinstance(value, str) and value.startswith("error:") for value in info.v
         fi
         resolve_path_args "$PWD" "$@"
         runtime="$(resolve_act_python)"
-        export PATH="$(dirname "$runtime"):$PATH"
-        export PYTHONNOUSERSITE=1
+        export_act_env "$runtime"
         exec bash "$aloha_dir/train.sh" "${RESOLVED_ARGS[@]}"
         ;;
     eval-dataset)
@@ -176,8 +197,7 @@ if any(isinstance(value, str) and value.startswith("error:") for value in info.v
         fi
         resolve_path_args "$PWD" "$@"
         runtime="$(resolve_act_python)"
-        export PATH="$(dirname "$runtime"):$PATH"
-        export PYTHONNOUSERSITE=1
+        export_act_env "$runtime"
         exec bash "$aloha_dir/eval_dataset.sh" "${RESOLVED_ARGS[@]}"
         ;;
     eval-real)
@@ -187,8 +207,7 @@ if any(isinstance(value, str) and value.startswith("error:") for value in info.v
         fi
         resolve_path_args "$PWD" "$@"
         runtime="$(resolve_act_python)"
-        export PATH="$(dirname "$runtime"):$PATH"
-        export PYTHONNOUSERSITE=1
+        export_act_env "$runtime"
         exec bash "$aloha_dir/eval_real_robot.sh" "${RESOLVED_ARGS[@]}"
         ;;
     *)
