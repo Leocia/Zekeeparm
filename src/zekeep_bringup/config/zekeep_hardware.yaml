@@ -11,7 +11,7 @@ models:
       name: SixAxis-DM-V1.2
       urdf_path: package://zekeep_bringup/description/urdf/sixaxis.urdf
       end_effector_frame: link6
-      channel: /dev/ttyACM0
+      channel: ""  # Configure the motor adapter or pass channel:=<device>.
       rate: 500
 
       groups:
@@ -59,7 +59,7 @@ models:
           gear_ratio: 1.0
           encoder_zero: 0.0
           ros_zero: 0.0
-          hard_lower: -0.01
+          hard_lower: 0.00
           hard_upper: 3.7
           max_velocity: 1.5
         joint4:
@@ -92,16 +92,16 @@ models:
           encoder_zero: 0.0
           ros_zero: 0.0
           hard_lower: 0.0
-          hard_upper: 1.57
-          max_velocity: 0.575  # 1.15 rad travel in 2 seconds for LT/RT jogging.
+          hard_upper: 1.30
+          max_velocity: 0.575  # Keep the calibrated jog speed; full travel is about 2.26 s.
 
       gripper:
         position_limits:
-          # The current hardware reaches its physical open stop near 1.158 rad.
-          # Keep a small margin so normal opening is not held against the stop.
-          open: 1.15
+          # Course maximum: 1.30 rad. Verify the actual stop on each unit before authorization.
+          # A previous unit reached its physical stop near 1.158 rad.
+          open: 1.30
           close: 0.0
-        max_width_m: 0.070
+        max_width_m: 0.062
         grasp:
           closing_torque: 1.0
           hold_torque: 0.30
@@ -116,56 +116,49 @@ models:
           timeout_s: 5.0
 
       control:
-        # New device: verify zeros, directions and scene before authorizing motion.
-        motion_authorized: false  # Motor enable remains an explicit service call.
+        # Motor output authorized by default; motor enable remains a separate
+        # explicit service call.
+        motion_authorized: false
         arm_control_mode: posvel
         allow_raw_arm_mit: false
         mit_kp: [160.0, 240.0, 240.0, 54.0, 54.0, 54.0]
         # Keep the wrist rigid, but restore enough damping to prevent the
         # stop/rebound oscillation seen at trajectory waypoints.
         mit_kd: [5.0, 5.0, 5.0, 2.0, 2.0, 2.0]
+        # MIT positioning gains and integral-only caps from the 2026-12-22 bench test.
+        mit_ki: [160.0, 240.0, 240.0, 54.0, 27.0, 27.0]
+        mit_integral_tau_limit: [1.6, 1.6, 2.0, 0.6, 0.3, 0.3]
         pos_vel:
           joint1: {vel_kp: 0.0125, vel_ki: 0.004, pos_kp: 180.0, pos_ki: 0.5, vlim: 0.50}
           joint2: {vel_kp: 0.0125, vel_ki: 0.004, pos_kp: 180.0, pos_ki: 0.5, vlim: 0.50}
           joint3: {vel_kp: 0.0125, vel_ki: 0.004, pos_kp: 180.0, pos_ki: 0.5, vlim: 0.50}
-          # Normal arm motion uses POS_VEL; gripper force control retains MIT.
-          joint4: {vel_kp: 0.00372, vel_ki: 0.002, pos_kp: 54.0, pos_ki: 0.0, vlim: 0.50}
-          joint5: {vel_kp: 0.0008, vel_ki: 0.002, pos_kp: 80.0, pos_ki: 1.0, vlim: 0.50}
-          joint6: {vel_kp: 0.0008, vel_ki: 0.002, pos_kp: 80.0, pos_ki: 1.0, vlim: 0.50}
+          # Synced with zekeeparm_SDK/config/rebotarm_dm.yaml POS_VEL gains.
+          joint4: {vel_kp: 0.004, vel_ki: 0.002, pos_kp: 54.0, pos_ki: 0.0, vlim: 0.50}
+          joint5: {vel_kp: 0.004, vel_ki: 0.002, pos_kp: 80.0, pos_ki: 1.0, vlim: 0.50}
+          joint6: {vel_kp: 0.004, vel_ki: 0.002, pos_kp: 80.0, pos_ki: 1.0, vlim: 0.50}
         gravity_feedforward:
-          # Disabled until the September 18 model passes hardware validation.
           enabled: false
           joints: [joint1, joint2, joint3, joint4, joint5, joint6]
 
       gravity_compensation:
         enabled: true
-        # New device: supervised gravity trials require explicit site authorization.
+        # Default locked: dynamics are unverified, so gravity feedforward /
+        # compensation need an explicit supervised-trial grant at launch:
+        # gravity_compensation_supervised_trial_authorized:=true
         supervised_trial_authorized: false
-        # September 18 masses/inertias have not passed hardware validation.
         dynamics_verified: false
         dynamics_source: package://zekeep_bringup/description/urdf/sixaxis.urdf
-        # Reset legacy empirical gains after replacing the dynamics model.
-        # Tune each axis again only from supervised measurements.
-        # Empirical torque corrections are reset for the new unit.
         tau_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
-        # Tune positive torque corrections from new-device measurements.
         tau_scale_positive: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
-        # Official peak torque: J4340P 27 Nm; J4310 V1.2 12.5 Nm.
-        # Rated continuous torque is 9 Nm and 3.5 Nm respectively.
         tau_limit: [27.0, 27.0, 27.0, 12.5, 12.5, 12.5]
-        # Faster supervised ramp; still slew-limited to avoid torque steps.
         tau_rate_limit: [20.0, 30.0, 20.0, 10.0, 10.0, 10.0]
-        # Softer wrist gains reduce manual-guidance resistance on J4-J6.
-        kp: [0.8, 0.8, 0.8, 0.2, 0.2, 0.2]
-        kd: [1.2, 1.5, 1.0, 0.4, 0.4, 0.4]
-        # J2-J4 independently latch their release poses at low speed. A faster
-        # hand push releases each latch; assist torque stays capped per joint.
+        kp: [1.5, 1.5, 1.5, 1.0, 1.0, 1.0]
+        kd: 1.0
+        transition_duration: 0.5
         stop_assist:
           enabled: true
           joints: [joint2, joint3, joint4]
           engage_velocity: 0.03
           release_velocity: [0.08, 0.06, 0.08]
-          # J2 releases at normal hand-guiding speed while retaining enough
-          # hysteresis above engage_velocity to avoid stop-assist chatter.
           position_gain: [3.0, 1.5, 2.0]
           torque_limit: [0.30, 0.15, 0.20]

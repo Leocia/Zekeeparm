@@ -48,8 +48,8 @@ def validate(text):
                     lo, hi = float(limit.get('lower')), float(limit.get('upper'))
                     if not math.isfinite(lo + hi) or lo >= hi or float(limit.get('effort')) <= 0 or float(limit.get('velocity')) <= 0:
                         raise ValueError(f'{name}: 无效限位或力矩')
-                    if name in ('gripper_joint', 'right_joint') and (lo != 0 or hi != .035):
-                        raise ValueError('当前夹爪控制要求单指范围为 0–35 mm')
+                    if name in ('gripper_joint', 'right_joint') and (lo != 0 or hi != .031):
+                        raise ValueError('当前夹爪控制要求单指范围为 0–31 mm')
         else:
             for name, node in actual.items():
                 for role in ('visual', 'collision'):

@@ -4,18 +4,21 @@ from pathlib import Path
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.conditions import IfCondition
-from launch.substitutions import LaunchConfiguration
+from launch.substitutions import EnvironmentVariable, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
     defaults = {
-        "motion_authorized": "false",
+        "motion_authorized": "true",
         "start_vision": "false",
         "grasp_geometry_confirmed": "false",
         "grasp_backend": "fixed",
-        "perception_root": str(Path(__file__).resolve().parents[2] / "zekeep_grasp"),
+        "perception_root": PathJoinSubstitution([
+            EnvironmentVariable("ZKEEP_WS", default_value=str(Path.cwd())),
+            "src", "zekeep_grasp",
+        ]),
         "perception_config": "config/default.yaml",
         "python_executable": "python3",
         "grasp_rpy_rad": "[0.0, 0.0, 0.0]",

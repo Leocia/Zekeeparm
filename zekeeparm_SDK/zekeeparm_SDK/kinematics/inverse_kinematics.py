@@ -1,7 +1,6 @@
 """reBot-DevArm 逆运动学模块。
 
-基于阻尼最小二乘（CLIK）的闭环逆运动学算法，
-与 C++ 实现严格对齐：雅可比矩阵计算、自适应阻尼、回退线搜索。
+六轴串联旋转关节优先使用 UFCA 解析多解求解器，数值 CLIK 用于回退。
 """
 
 from __future__ import annotations
@@ -104,6 +103,66 @@ def _compute_error(
 
 # ─── 核心求解器 ────────────────────────────────────────────────────────────────
 
+def solve_ik_all(
+    model: pin.Model,
+    data: pin.Data,
+    end_frame_id: int,
+    target: pin.SE3,
+    q_seed: np.ndarray,
+    tolerance: float = 1e-4,
+) -> list[IKResult]:
+    """Return verified, bounded 6R solutions in order of distance to the seed."""
+    if model.nq != 6 or model.nv != 6 or model.njoints != 7:
+        return []
+    if (list(model.parents)[1:] != list(range(6))
+            or model.frames[end_frame_id].parentJoint != 6
+            or any(not model.joints[i].shortname().startswith("JointModelR")
+                   for i in range(1, 7))):
+        return []
+    lower, upper = model.lowerPositionLimit, model.upperPositionLimit
+    if (not np.isfinite(lower).all() or not np.isfinite(upper).all()
+            or np.any(upper <= lower) or np.any(upper - lower >= 2 * np.pi)):
+        return []
+    seed = np.asarray(q_seed, dtype=float).reshape(6)
+    if not np.isfinite(seed).all() or not np.isfinite(target.homogeneous).all():
+        return []
+
+    try:
+        from ufca_ik import UfcaIKC as Solver
+    except ImportError:
+        from ufca_ik import UfcaIK as Solver
+
+    # Express each revolute axis as a local Z-axis at the Pinocchio zero pose.
+    pin.computeJointJacobians(model, data, np.zeros(6))
+    pin.updateFramePlacements(model, data)
+    frames = []
+    for i in range(1, 7):
+        axis = pin.getJointJacobian(model, data, i, pin.LOCAL_WORLD_ALIGNED)[3:, i - 1]
+        axis = axis / np.linalg.norm(axis)
+        reference = np.eye(3)[np.argmin(np.abs(axis))]
+        x = np.cross(reference, axis)
+        x /= np.linalg.norm(x)
+        rotation = np.column_stack((x, np.cross(axis, x), axis))
+        frames.append(pin.SE3(rotation, data.oMi[i].translation.copy()))
+    frames.append(data.oMf[end_frame_id].copy())
+    transforms = [a.actInv(b).homogeneous for a, b in zip(frames, frames[1:])]
+    solver = Solver(frames[0].homogeneous, transforms)
+
+    results = []
+    for raw in solver.ik(target.homogeneous):
+        if not np.isfinite(raw).all():
+            continue
+        # J2/J3 can exceed pi; choose the equivalent angle inside the real limits.
+        q = raw + 2 * np.pi * np.ceil((lower - raw - 1e-7) / (2 * np.pi))
+        if np.any(q < lower - 1e-7) or np.any(q > upper + 1e-7):
+            continue
+        q = np.clip(q, lower, upper)
+        error, _ = _compute_error(model, data, end_frame_id, q, target)
+        if error < tolerance:
+            results.append(IKResult(q=q, success=True, error=error, iterations=1))
+    return sorted(results, key=lambda result: np.linalg.norm(result.q - seed))
+
+
 def solve_ik(
     model: pin.Model,
     data: pin.Data,
@@ -113,7 +172,7 @@ def solve_ik(
     params: Optional[IKParams] = None,
     controlled_joints: int | None = None,
 ) -> IKResult:
-    """阻尼最小二乘 CLIK 求解器。
+    """六轴 UFCA 多解优先，未获得有效解时使用阻尼最小二乘 CLIK。
 
       - LOCAL 坐标系雅可比
       - 自适应阻尼 lam = params.damping * max(1.0, prev_err * 10.0)
@@ -151,6 +210,14 @@ def solve_ik(
     if prev_err < params.tolerance:
         return IKResult(q=q[:n_ctrl], success=True, error=prev_err, iterations=0)
 
+    if n_ctrl == nq == 6 and params.max_iter > 0:
+        try:
+            candidates = solve_ik_all(model, data, end_frame_id, target, q, params.tolerance)
+        except ImportError:
+            candidates = []
+        if candidates:
+            return candidates[0]
+
     for iteration in range(params.max_iter):
 
         # LOCAL 系体雅可比
@@ -171,18 +238,17 @@ def solve_ik(
             q_new = _clamp_config(model, pin.integrate(model, q, alpha * dq))
             new_err, err_new = _compute_error(model, data, end_frame_id, q_new, target)
             if new_err < prev_err:
+                if new_err < params.tolerance:
+                    return IKResult(q=q_new[:n_ctrl], success=True, error=new_err, iterations=iteration + 1)
                 q = q_new
                 err = err_new
                 prev_err = new_err
                 break
             alpha *= 0.5
         else:
-            # 线搜索全部失败，保持当前构型继续迭代
-            pass
+            # 构型未更新，下一轮会重复同一次线搜索。
+            return IKResult(q=q[:n_ctrl], success=False, error=prev_err, iterations=iteration + 1)
 
-    # 循环结束后再次检查（可能刚收敛或误差已达机器精度）
-    if prev_err < params.tolerance:
-        return IKResult(q=q[:n_ctrl], success=True, error=prev_err, iterations=params.max_iter)
     return IKResult(q=q[:n_ctrl], success=False, error=prev_err, iterations=params.max_iter)
 
 

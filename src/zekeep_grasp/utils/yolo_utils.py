@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any, Optional
 
@@ -62,6 +64,77 @@ def resolve_yolo_model_path(model_name: str, project_root: Path) -> Path:
     return project_root / "models" / model_path
 
 
+def _text_pe_cache_path(model_path: Path, custom_classes: list[str]) -> Path:
+    import ultralytics
+
+    resolved = model_path.expanduser().resolve()
+    stat = resolved.stat()
+    payload = json.dumps(
+        {
+            "ultralytics": getattr(ultralytics, "__version__", ""),
+            "model": str(resolved),
+            "size": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns,
+            "classes": list(custom_classes),
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+    cache_root = Path(
+        os.environ.get("ZKEEP_CACHE_DIR", str(Path.home() / ".cache/zekeep"))
+    ).expanduser()
+    return cache_root / "yoloe_pe" / f"{digest}.pt"
+
+
+def _apply_open_vocab_classes(
+    model: Any,
+    model_path: Path,
+    custom_classes: list[str],
+    project_root: Path,
+) -> None:
+    if not hasattr(model, "get_text_pe"):
+        model.set_classes(custom_classes)
+        return
+
+    import torch
+
+    cache_path = _text_pe_cache_path(model_path, custom_classes)
+    if cache_path.is_file():
+        try:
+            pe = torch.load(str(cache_path), map_location="cpu", weights_only=True)
+            if isinstance(pe, torch.Tensor) and pe.ndim == 3 and pe.shape[1] == len(custom_classes):
+                model.set_classes(custom_classes, pe)
+                print(f"YOLO open-vocabulary classes (cached PE): {custom_classes}")
+                return
+        except Exception:
+            pass
+
+    previous_cwd = Path.cwd()
+    switched = False
+    if not (previous_cwd / "mobileclip2_b.ts").is_file():
+        for candidate_dir in (project_root, project_root.parent.parent):
+            if (candidate_dir / "mobileclip2_b.ts").is_file():
+                os.chdir(candidate_dir)
+                switched = True
+                break
+    try:
+        pe = model.get_text_pe(custom_classes)
+    finally:
+        if switched:
+            os.chdir(previous_cwd)
+
+    model.set_classes(custom_classes, pe)
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = cache_path.with_suffix(f".tmp.{os.getpid()}")
+        torch.save(pe.detach().cpu(), str(tmp_path))
+        os.replace(tmp_path, cache_path)
+    except OSError:
+        pass
+    print(f"YOLO open-vocabulary classes: {custom_classes}")
+
+
 def load_yolo(
     cfg: dict[str, Any],
     *,
@@ -108,8 +181,7 @@ def load_yolo(
     print(f"Loading YOLO target detector: {model_path}")
     model = YOLO(str(model_path))
     if use_world and ("world" in model_name.lower() or "yoloe" in model_name.lower()) and custom_classes:
-        model.set_classes(custom_classes)
-        print(f"YOLO open-vocabulary classes: {custom_classes}")
+        _apply_open_vocab_classes(model, model_path, custom_classes, project_root)
 
     yolo_opts.update(
         {

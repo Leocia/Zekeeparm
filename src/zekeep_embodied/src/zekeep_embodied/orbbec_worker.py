@@ -33,6 +33,8 @@ def main():
                 buffer = io.BytesIO()
                 np.save(buffer, frame, allow_pickle=False)
                 connection.send_bytes(np.array([received], dtype="<f8").tobytes() + buffer.getvalue())
+    except (BrokenPipeError, KeyboardInterrupt):
+        return
     except Exception as exc:
         try:
             connection.send_bytes(json.dumps({"error": str(exc)}).encode())

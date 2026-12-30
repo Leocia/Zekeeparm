@@ -17,5 +17,9 @@ setup(
     maintainer_email="support@example.com",
     description="DeepSeek LLM terminal planner for allowlisted Zekeep ROS tools.",
     license="Apache-2.0",
-    entry_points={"console_scripts": ["terminal = zekeep_llm.terminal:main", "web_agent = zekeep_llm.web_agent:main"]},
+    entry_points={"console_scripts": [
+        "terminal = zekeep_llm.terminal:main",
+        "desktop = zekeep_llm.desktop:main",
+        "web_agent = zekeep_llm.web_agent:main",
+    ]},
 )

@@ -5,7 +5,7 @@
 | 目录 | 接口 |
 | --- | --- |
 | `msg/` | `ArmStatus`、`JointMitCmd`、`JointMotorState`、`JointPosVelCmd` |
-| `srv/` | `GripperCommand`、`MoveToPoseIK`、`SetGripper`、`SetZero` |
+| `srv/` | `GripperCommand`、`MoveToPoseIK`、`SetGripper`、`SetZero`、`WebTaskLease`、`WebTeachCommand` |
 | `action/` | `GripperGrasp`、`MoveToPose`、`WebGrasp`、`WebManipulate` |
 
 字段和单位以 `.msg`、`.srv`、`.action` 文件为准。

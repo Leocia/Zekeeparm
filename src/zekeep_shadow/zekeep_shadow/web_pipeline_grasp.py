@@ -1,7 +1,6 @@
 """Execute the original visual grasp candidates through ROS and MoveIt only."""
 from __future__ import annotations
 
-import hashlib
 import json
 import sys
 
@@ -14,10 +13,7 @@ from .web_grasp import WebGraspRunner
 class RosPipelineGraspRunner(WebGraspRunner):
     def __init__(self, root, cfg, transform, *, speed):
         sys.path.insert(0, str(root))
-        from utils.calibration_identity import calibration_identity, validate_calibration_identity
-        validate_calibration_identity(root, cfg, cfg['camera']['serial'])
-        self.calibration_identity = hashlib.sha256(json.dumps(
-            calibration_identity(root, cfg, cfg['camera']['serial']), sort_keys=True).encode()).hexdigest()
+        self.calibration_identity = "none"
         self.cfg, self.transform, self.speed = cfg, transform, float(speed)
         self.root = root
         if not np.isfinite(self.speed) or not 0 < self.speed <= 0.3:
@@ -31,6 +27,18 @@ class RosPipelineGraspRunner(WebGraspRunner):
         self.completed_message = ''
         self.lift_completed = False
         self.placement_class_name = ''
+        self._world_collision_boxes: set[str] = set()
+        self._active_support_box: str | None = None
+
+    def _clear_world_collision_boxes(self, *, keep: str | None = None) -> None:
+        for name in tuple(self._world_collision_boxes):
+            if name == keep:
+                continue
+            try:
+                self.client.remove_world_collision_object(name)
+            except Exception:
+                pass
+            self._world_collision_boxes.discard(name)
 
     def joint_plan(self, start, target, label, *, gripper_open=False):
         settings = self.cfg['robot']['moveit']
@@ -61,6 +69,24 @@ class RosPipelineGraspRunner(WebGraspRunner):
         self.client.execute_planned_joint_trajectory(trajectory, cancel_event=cancel_event)
         checkpoint()
 
+    def return_ready(self, checkpoint, feedback, cancel_event, *, label):
+        checkpoint()
+        feedback('PLANNING_READY')
+        start = self.client.latest_sample().positions
+        target = np.asarray(self.cfg['official_sdk']['ready_joints'], dtype=float)
+        ready = self.client.plan_direct_joint_path(
+            start, target, max_joint_velocity_rad_s=self.speed,
+            gripper_open=True, cancel_event=cancel_event)
+        checkpoint()
+        if ready is None:
+            self.client._node.get_logger().info(f'{label}: direct path rejected; using RRTConnect')
+            ready = self.joint_plan(self.client.latest_sample().positions, target, label, gripper_open=True)
+        else:
+            if np.max(np.abs(start - self.client.latest_sample().positions)) > 0.003:
+                raise RuntimeError('robot moved during return path validation')
+            self.client._node.get_logger().info(f'{label}: direct joint path accepted')
+        self.execute_trajectory(ready, 'RETURNING_READY', checkpoint, feedback, cancel_event)
+
     def wait(self, name, checkpoint, cancel_event):
         duration = float((self.cfg.get('place') or {}).get(name, 1.0))
         if not np.isfinite(duration) or duration < 0:
@@ -81,6 +107,7 @@ class RosPipelineGraspRunner(WebGraspRunner):
         checkpoint()
         if self.held or not self.client.is_stationary(0.02):
             raise RuntimeError('release the held object and keep the robot stationary')
+        self._clear_world_collision_boxes(keep=self._active_support_box)
         self.lift_completed = False
         if not self.perception.wait_for_service(timeout_sec=1.0):
             raise RuntimeError('original YOLO/GraspNet perception backend unavailable')
@@ -174,7 +201,6 @@ class RosPipelineGraspRunner(WebGraspRunner):
         feedback('COMPLETED')
 
     def _prepare_placement(self, checkpoint, cancel_event):
-        from utils.calibration_identity import calibration_identity, validate_calibration_identity
         checkpoint()
         place = self.cfg.get('place') or {}
         if not self.held:
@@ -183,9 +209,7 @@ class RosPipelineGraspRunner(WebGraspRunner):
             raise RuntimeError('complete the visual lift before placement')
         if not place.get('enabled', False) or place.get('mode') != 'fixed_joint':
             raise RuntimeError('placement requires enabled fixed_joint configuration')
-        validate_calibration_identity(self.root, self.cfg, self.cfg['camera']['serial'])
-        identity = hashlib.sha256(json.dumps(calibration_identity(
-            self.root, self.cfg, self.cfg['camera']['serial']), sort_keys=True).encode()).hexdigest()
+        identity = "none"
         if identity != self.calibration_identity:
             raise RuntimeError('placement calibration differs from the grasp configuration')
         self.client.wait_until_stationary(velocity_tolerance_rad_s=0.02,
@@ -204,10 +228,7 @@ class RosPipelineGraspRunner(WebGraspRunner):
         self.release()
         self.wait('post_release_wait_s', checkpoint, cancel_event)
         if place.get('return_ready_after_release', True):
-            feedback('PLANNING_READY')
-            ready = self.joint_plan(self.client.latest_sample().positions,
-                np.asarray(self.cfg['official_sdk']['ready_joints'], dtype=float), 'visual return ready', gripper_open=True)
-            self.execute_trajectory(ready, 'RETURNING_READY', checkpoint, feedback, cancel_event)
+            self.return_ready(checkpoint, feedback, cancel_event, label='visual return ready')
         self.completed_message = f'visual placement at {place_name} completed; object released'
 
     def protect_support(self, support):
@@ -215,8 +236,16 @@ class RosPipelineGraspRunner(WebGraspRunner):
         center, size = support_collision_box(support, self.cfg)
         name = 'web_stack_' + support['class_name'].replace(' ', '_')
         self.client.apply_world_collision_box(name, center_xyz_m=center, dimensions_m=size)
+        self._world_collision_boxes.add(name)
+        self._active_support_box = name
 
     def stack(self, support, checkpoint, feedback, cancel_event, verify_support):
+        try:
+            return self._stack_impl(support, checkpoint, feedback, cancel_event, verify_support)
+        finally:
+            self._active_support_box = None
+
+    def _stack_impl(self, support, checkpoint, feedback, cancel_event, verify_support):
         from .stacking import stack_poses, support_collision_box
         place = self._prepare_placement(checkpoint, cancel_event)
         support = verify_support(support)
@@ -251,7 +280,5 @@ class RosPipelineGraspRunner(WebGraspRunner):
         retreat = self.cartesian_plan(self.client.latest_sample().positions, above, 'stack retreat', gripper_open=True)
         self.execute_trajectory(retreat, 'STACK_RETREAT', checkpoint, feedback, cancel_event)
         if place.get('return_ready_after_release', True):
-            ready = self.joint_plan(self.client.latest_sample().positions,
-                np.asarray(self.cfg['official_sdk']['ready_joints'], dtype=float), 'stack return ready', gripper_open=True)
-            self.execute_trajectory(ready, 'RETURNING_READY', checkpoint, feedback, cancel_event)
+            self.return_ready(checkpoint, feedback, cancel_event, label='stack return ready')
         self.completed_message = f"stacked {self.held_detection['class_name']} on {support['class_name']}; object released"

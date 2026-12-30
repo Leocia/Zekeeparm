@@ -12,8 +12,7 @@
 
 ## 环境安装
 
-本包的 ROS 驱动和视觉抓取使用独立 Python 环境；完整部署时，SDK 分别关联到两者中。
-这是为了隔离 ROS 与相机、OpenCV、PyTorch 依赖，SDK 本身不要求两套环境。只使用一类功能时，准备并安装对应环境即可。
+标准部署将 ROS 驱动和视觉抓取装入同一个 `zekeeparm` 环境并共用 SDK。`bash setup.sh all` 自动设置 `ZKEEP_ROS_VENV`，见 [标准双环境安装](INSTALL_PORTABLE.md#标准双环境安装)。旧部署可继续使用独立 ROS 环境。
 先设置工作区路径：
 
 ```bash
@@ -21,24 +20,24 @@ export ZKEEP_WS="/实际工作区路径"
 cd "$ZKEEP_WS"
 ```
 
-SDK 环境统一使用 **Python 3.10、NumPy 1.26.4、Pinocchio 3.9.0、MotorBridge 0.5.1**。
-先由 Conda 安装 NumPy、Pinocchio 和配套原生库，再安装 pip 依赖清单，最后以 `--no-deps` 安装本地 SDK。
+SDK 环境统一使用 **Python 3.10、NumPy 1.26.4、Pinocchio 3.9.0、MotorBridge 0.6.1**。
+先由 Conda 安装 NumPy、Pinocchio 和配套原生库，再安装 pip 依赖清单，最后安装本地 SDK 的 `motion` 依赖组。
 不要把 PyPI 的 Pinocchio 3.9 wheel 与 NumPy 1.26.4 强行拼装；该 wheel 的原生依赖会要求 NumPy 2.x。本包使用 Conda 的配套构建。
-`--no-deps` 会跳过全部依赖安装，不能仅运行该条命令就认为 SDK 依赖齐全。
+SDK 基础安装提供电机接口，供 ACT、π0.5 和数采使用。ROS 与视觉使用 `motion` 组。独立 PyPI 环境需按对应原生库版本选择 `motion,pypi` 组。
 SDK 源码始终位于项目的 `zekeeparm_SDK/`；editable 安装只把源码关联到所选 Python 环境。
-MotorBridge、NumPy、Pinocchio 等依赖分别装在 ROS 和视觉环境中；两套环境虽使用相同 NumPy 版本，依赖仍独立管理。
+标准部署由 ROS 和视觉模块共用 MotorBridge、NumPy 和 Pinocchio，OpenPI 安装组另装自己所用依赖。
 
-### MotorBridge 分环境安装
+### 验证或补装 MotorBridge
 
-SDK 的 ROS 与视觉环境均使用 **`motorbridge==0.5.1`**。`bash setup.sh ros` 与 `bash setup.sh vision` 分别包含各自环境的此依赖；分步安装或补装时，在环境创建完成后分别执行：
+ROS 与视觉模块均依赖 **`motorbridge==0.6.1`**。`bash setup.sh ros` 和 `bash setup.sh vision` 都安装该依赖。共享环境按下列方式任选一个入口检查；独立部署可分别检查：
 
 ```bash
 # ROS SDK 环境
-bash tools/env.sh ros python -m pip install motorbridge==0.5.1
+bash tools/env.sh ros python -m pip install motorbridge==0.6.1
 bash tools/env.sh ros python -c 'from importlib.metadata import version; from motorbridge import Controller, Mode, CallError; print("MotorBridge:", version("motorbridge"))'
 
 # 视觉 Conda 环境
-bash tools/env.sh vision python -m pip install -c tools/constraints-vision.txt motorbridge==0.5.1
+bash tools/env.sh vision python -m pip install -c tools/constraints-vision.txt motorbridge==0.6.1
 bash tools/env.sh vision python -c 'from importlib.metadata import version; from motorbridge import Controller, Mode, CallError; print("MotorBridge:", version("motorbridge"))'
 ```
 
@@ -47,9 +46,9 @@ bash tools/env.sh vision python -c 'from importlib.metadata import version; from
 ### ROS 驱动环境
 
 目标为 Ubuntu 22.04、ROS 2 Humble 和 Python 3.10。先完成 ROS 系统依赖安装和手动 Conda 准备。
-ROS 环境现在由 Conda 管理，目录名沿用 `.venv-ros`，由 `tools/activate_ros.sh` 同时加载 ROS 和 Conda。
+`tools/activate_ros.sh` 同时加载 ROS 和 Conda。标准部署使用 `zekeeparm`，独立 ROS 环境可沿用 `.venv-ros`。
 colcon、EmPy、Lark 等构建工具也装入该环境；不把系统 `/usr/lib/python3/dist-packages` 整体加入，避免混入另一套 Python 原生包。
-首次创建时执行：
+下列命令用于单独创建 ROS 环境。标准双环境部署请使用安装指南中的共享配置。
 
 ```bash
 cd "$ZKEEP_WS"
@@ -58,8 +57,8 @@ ros_env_dir="${ZKEEP_ROS_VENV:-$ZKEEP_WS/.venv-ros}"
 "$ZKEEP_MINIFORGE_DIR/bin/conda" env create -p "$ros_env_dir" -f tools/environment-ros.yml
 source tools/activate_ros.sh
 python -m pip install -r tools/requirements-ros-sdk.txt
-# 上面的清单已包含 motorbridge==0.5.1。
-python -m pip install --no-deps -e zekeeparm_SDK
+# 上面的清单已包含 motorbridge==0.6.1。
+python -m pip install -e "./zekeeparm_SDK[motion]"
 source tools/activate_ros.sh
 ```
 
@@ -68,12 +67,12 @@ source tools/activate_ros.sh
 
 ### 视觉抓取环境
 
-先按[可迁移安装说明](INSTALL_PORTABLE.md)创建 `rebotarm` 环境并完成视觉依赖安装，再执行：
+先按[可迁移安装说明](INSTALL_PORTABLE.md)创建 `zekeeparm` 环境并完成视觉依赖安装，再执行：
 
 ```bash
 cd "$ZKEEP_WS"
-bash tools/env.sh vision python -m pip install -c tools/constraints-vision.txt motorbridge==0.5.1
-bash tools/env.sh vision python -m pip install --no-deps -e ./zekeeparm_SDK
+bash tools/env.sh vision python -m pip install -c tools/constraints-vision.txt motorbridge==0.6.1
+bash tools/env.sh vision python -m pip install -c tools/constraints-vision.txt -e "./zekeeparm_SDK[motion]"
 ```
 
 ROS SDK 和视觉 SDK 都固定 NumPy 1.26.4。视觉环境由 `src/zekeep_grasp/environment.yml` 创建，并由 `tools/constraints-vision.txt` 约束后续 pip 安装。
@@ -96,8 +95,7 @@ bash tools/env.sh base bash setup.sh ros
 
 ### 独立遥操作环境
 
-`zekeep_teleop` 和 `zekeep_embodied` 不安装 reBotArm SDK。它们使用独立的 `motorbridge==0.4.9`；ROS 与视觉环境使用 `motorbridge==0.5.1`。
-遥操作和数采的安装入口已分别声明 0.4.9，不要用 SDK 的 0.5.1 覆盖这两个环境。
+独立 `zekeep_teleop` 使用 LeRobot。HDF5 数采使用 SDK 的电机接口。遥操作、数采、ROS 和视觉环境都使用 `motorbridge==0.6.1`，各自独立安装。数采从该版本读取带接收时间的电机反馈快照。
 
 ## 安装验证
 
@@ -119,7 +117,7 @@ from zekeeparm_SDK.kinematics import compute_fk
 视觉环境：
 
 ```bash
-conda activate rebotarm
+conda activate zekeeparm
 python -c '
 import pinocchio, motorbridge, numpy
 from zekeeparm_SDK.actuator import RebotArm

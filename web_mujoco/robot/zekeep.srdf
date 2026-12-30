@@ -67,9 +67,9 @@
     <joint name="joint6" value="0.10433387756347656"/>
   </group_state>
 
-  <!-- open：gripper 组的完全张开预设状态（行程 0.035 m） -->
+  <!-- open：gripper 组的完全张开预设状态（行程 0.031 m） -->
   <group_state name="open" group="gripper">
-    <joint name="gripper_joint" value="0.035"/>
+    <joint name="gripper_joint" value="0.031"/>
   </group_state>
 
   <!-- closed：gripper 组的完全闭合预设状态（行程 0.0 m） -->

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'zekeep-arm-pwa-v80-black-logo';
+const CACHE_NAME = 'zekeep-arm-pwa-v81-gripper62';
 const APP_SHELL = [
   '/',
   '/index.html',

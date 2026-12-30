@@ -3,7 +3,7 @@ const t = window.rebotI18n ? window.rebotI18n.t : (k) => k;
  const controlPolicy = window.ReBotControlPolicy;
  const DEG = Math.PI / 180;
   const NOMINAL_REACH = 0.65;
-  const GRIPPER_COMMAND_MAX = 0.07;
+  const GRIPPER_COMMAND_MAX = 0.062;
   const GRIPPER_ANIMATION_MS = 520;
   const FAKE_GRASP_LOCAL_OFFSET = new THREE.Vector3(-0.05, 0, -0.02);
   const TABLE_CENTER_X = 0.42;
@@ -24,7 +24,7 @@ const t = window.rebotI18n ? window.rebotI18n.t : (k) => k;
  const jointDefs = [
     { name: 'joint1', label: 'joint.j1', min: -2.58, max: 2.58, home: 0, maxVelocity: 1.5 },
     { name: 'joint2', label: 'joint.j2', min: 0, max: 3.7, home: 0, maxVelocity: 1.5 },
-    { name: 'joint3', label: 'joint.j3', min: -0.01, max: 3.7, home: 0, maxVelocity: 1.5 },
+    { name: 'joint3', label: 'joint.j3', min: 0.00, max: 3.7, home: 0, maxVelocity: 1.5 },
     { name: 'joint4', label: 'joint.j4', min: -1.57, max: 1.57, home: 0, maxVelocity: 1.5 },
     { name: 'joint5', label: 'joint.j5', min: -1.57, max: 1.57, home: 0, maxVelocity: 1.5 },
     { name: 'joint6', label: 'joint.j6', min: -1.57, max: 1.57, home: 0, maxVelocity: 1.5 },
@@ -33,7 +33,7 @@ const t = window.rebotI18n ? window.rebotI18n.t : (k) => k;
 
  const presets = {
     zero: { label: 'preset.zero', angles: [0, 0, 0, 0, 0, 0, 0] },
-    ready: { label: 'preset.ready', angles: [2.37, 39.98, 46.60, -43.28, -1.14, -1.52, 0] }
+    ready: { label: 'preset.ready', angles: [0, 40, 40, -35, 0, 0, 0] }
  };
 
   let scene;  let camera;
@@ -851,7 +851,7 @@ const t = window.rebotI18n ? window.rebotI18n.t : (k) => k;
     }
 
     if (name === 'gripper') {
-      const fingerTravel = (value / GRIPPER_COMMAND_MAX) * 0.035;
+      const fingerTravel = value / 2;
       setUrdfJointValue(robot, 'gripper_joint', fingerTravel);
       setUrdfJointValue(robot, 'right_joint', fingerTravel);
       setUrdfJointValue(ghostRobot, 'gripper_joint', fingerTravel);
@@ -899,7 +899,7 @@ const t = window.rebotI18n ? window.rebotI18n.t : (k) => k;
 
   function setGhostJoint(name, rad) {
     if (name === 'gripper') {
-      const fingerTravel = (clamp(rad, 0, GRIPPER_COMMAND_MAX) / GRIPPER_COMMAND_MAX) * 0.035;
+      const fingerTravel = clamp(rad, 0, GRIPPER_COMMAND_MAX) / 2;
       setUrdfJointValue(ghostRobot, 'gripper_joint', fingerTravel);
       setUrdfJointValue(ghostRobot, 'right_joint', fingerTravel);
       return;

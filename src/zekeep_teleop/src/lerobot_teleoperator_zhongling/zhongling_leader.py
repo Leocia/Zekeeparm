@@ -9,6 +9,7 @@
 #     http://www.apache.org/licenses/LICENSE-2.0
 
 import logging
+import math
 import re
 import threading
 import time
@@ -272,13 +273,20 @@ class ZhonglingLeader(Teleoperator):
             if self.config.use_background_read
             else self._read_targets(require_all=False)
         )
+        elapsed_s = (
+            1 / 30
+            if self._last_action_time is None
+            else max(0.0, action_time - self._last_action_time)
+        )
+        if self._last_action is not None and self.config.smoothing_time_constant_s > 0:
+            alpha = -math.expm1(-elapsed_s / self.config.smoothing_time_constant_s)
+            # Filter from the last sent action so speed limiting cannot build a hidden backlog.
+            targets = [
+                previous + alpha * (target - previous)
+                for target, previous in zip(targets, self._last_action, strict=True)
+            ]
         limit = self.config.max_step_deg
         if self.config.max_velocity_deg_s is not None:
-            elapsed_s = (
-                1 / 30
-                if self._last_action_time is None
-                else max(0.0, action_time - self._last_action_time)
-            )
             velocity_limit = self.config.max_velocity_deg_s * elapsed_s
             limit = velocity_limit if limit is None else min(limit, velocity_limit)
         if self._last_action is not None and limit is not None:

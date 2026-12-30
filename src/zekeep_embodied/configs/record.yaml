@@ -60,12 +60,12 @@ cameras:
   wrist:
     type: orbbec
     # SDK dependencies are isolated from LeRobot. Existing validated camera env.
-    python: ~/miniforge3/envs/rebotarm/bin/python
+    python: ~/miniforge3/envs/zekeeparm/bin/python
     config: ../../zekeep_grasp/config/default.yaml
   global:
     type: opencv
     model: WHEELTEC C100
-    device: /dev/video0  # Select the new global camera; prefer its /dev/v4l/by-id path.
+    device: ""  # Set the global camera device path.
     fourcc: MJPG
     width: 1280
     height: 720

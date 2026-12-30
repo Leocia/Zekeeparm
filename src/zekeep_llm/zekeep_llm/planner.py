@@ -23,7 +23,7 @@ TARGET_NAME={'type':'string','minLength':1,'maxLength':64,'pattern':r'^[A-Za-z][
 OBJECT_NAME={'type':'string','minLength':1,'maxLength':100,'pattern':r'^[a-z][a-z0-9 _-]*$'}
 BLOCK_COLOR={'type':'string','enum':['red','blue','green','yellow','purple','gray']}
 TOOL_SCHEMAS={name:schema() for name in (
-    'get_status','get_robot_status','diagnose_ros','gravity_compensation_status','detect_blocks',
+    'get_status','get_robot_status','get_end_pose','diagnose_ros','gravity_compensation_status','detect_blocks',
     'stop','safe_home','return_ready','open_gripper','grasp','enable_robot','disable_robot',
     'gravity_compensation_start','gravity_compensation_stop','record_start','record_stop','record_clear','record_replay','place_object')}
 TOOL_SCHEMAS.update({
@@ -33,7 +33,10 @@ TOOL_SCHEMAS.update({
     'stack_blocks':schema({'source_color':BLOCK_COLOR,'target_color':BLOCK_COLOR},('source_color','target_color')),
     'ik_check':schema(POSE_PROPERTIES,('position_m','rpy_rad')),
     'move_to_pose':schema({**POSE_PROPERTIES,'duration_s':number(.2,60)},('position_m','rpy_rad')),
-    'set_gripper_opening_mm':schema({'opening_mm':number(0,70)},('opening_mm',)),
+    'move_cartesian_relative':schema({'delta_m':vector(3,-.7,.7),'duration_s':number(.2,60)},('delta_m',)),
+    'rotate_cartesian_relative':schema({'delta_rad':vector(3,-math.pi,math.pi),
+        'frame':{'type':'string','enum':['base_link','tool']},'duration_s':number(.2,60)},('delta_rad',)),
+    'set_gripper_opening_mm':schema({'opening_mm':number(0,62)},('opening_mm',)),
     'move_joints':schema({'positions_rad':vector(6,-3.7,3.7),'duration_s':number(.2,60),
                           'relative':{'type':'boolean'},'repeat':{'type':'integer','minimum':1,'maximum':20},
                           'oscillate':{'type':'boolean'}},('positions_rad',)),
@@ -41,11 +44,11 @@ TOOL_SCHEMAS.update({
                          'place_after':{'type':'boolean'}},('color',)),
 })
 TOOLS=set(TOOL_SCHEMAS)
-READ_ONLY_TOOLS={'get_status','get_robot_status','diagnose_ros','gravity_compensation_status','ik_check','detect_blocks','list_placement_targets'}
+READ_ONLY_TOOLS={'get_status','get_robot_status','get_end_pose','diagnose_ros','gravity_compensation_status','ik_check','detect_blocks','list_placement_targets'}
 MUTATING_TOOLS=TOOLS-READ_ONLY_TOOLS
 DELEGATED_TOOLS={'pick_color','place_object','pick_and_place','stack_blocks'}
 LEASED_TOOLS={'stop','safe_home','return_ready','open_gripper','grasp','set_gripper_opening_mm',
-              'move_to_pose','move_joints','record_replay','gravity_compensation_start'}
+              'move_to_pose','move_cartesian_relative','rotate_cartesian_relative','move_joints','record_replay','gravity_compensation_start'}
 MAX_STEPS=32
 
 

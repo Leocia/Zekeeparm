@@ -24,22 +24,22 @@ src/zekeep_teach/logs/
 *.pem
 *.key
 src/zekeep_grasp/models/*.pt
+/.models/asr/
 src/zekeep_grasp/mobileclip*.ts
 src/zekeep_grasp/config/calibration/backups/
 third_party/graspnet-baseline/
 MANIFEST.sha256
 
-# VLA environments, demonstrations and downloaded model assets.
+# Demonstrations and device-specific calibration.
 data/
-third_party/openpi/
+/src/zekeep_grasp/config/calibration/*/intrinsics.npz
+/src/zekeep_grasp/config/calibration/*/hand_eye*.npz
 
 # Downloaded root assets are local to each deployment.
 /mobileclip*.ts
 /ready_3poses_*.json
 
 # Optional-module build outputs.
-web_mujoco/public/models/
-web_mujoco/dist/
 apps/studio/public/vendor/
 playwright-report/
 test-results/

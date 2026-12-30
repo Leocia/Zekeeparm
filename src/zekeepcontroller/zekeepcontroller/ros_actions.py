@@ -21,6 +21,28 @@ _TRAJECTORY_GOAL_SETTLE_SAMPLES = 3
 _TRAJECTORY_GOAL_SAMPLE_INTERVAL_S = 0.01
 _TRAJECTORY_GOAL_DEFAULT_TIMEOUT_S = 3.0
 _TRAJECTORY_COMMAND_PERIOD_S = 0.005
+_MIT_PRECISION_GOAL_TOLERANCE_RAD = 0.001
+_MIT_PRECISION_SETTLE_TIMEOUT_S = 8.0
+
+
+def _joint_tolerances(requested, joint_names, position_default, velocity_default):
+    limits = np.tile([position_default, velocity_default], (len(joint_names), 1))
+    seen = set()
+    for tolerance in requested:
+        if tolerance.name not in joint_names or tolerance.name in seen:
+            raise ValueError(f"invalid or duplicate tolerance joint: {tolerance.name}")
+        seen.add(tolerance.name)
+        index = joint_names.index(tolerance.name)
+        for column, field in enumerate(("position", "velocity", "acceleration")):
+            value = float(getattr(tolerance, field))
+            if not math.isfinite(value) or (value < 0.0 and value != -1.0):
+                raise ValueError(f"invalid {field} tolerance for {tolerance.name}")
+            if field == "acceleration":
+                if value > 0.0:
+                    raise ValueError("acceleration tolerances require acceleration feedback")
+            elif value != 0.0:
+                limits[index, column] = np.inf if value == -1.0 else value
+    return limits[:, 0], limits[:, 1]
 
 
 class ArmActions:
@@ -136,7 +158,12 @@ class ArmActions:
         self._node.publish_arm_status()
 
         duration = self._hardware.planned_motion_duration
-        deadline = time.monotonic() + duration + 2.0 + _TRAJECTORY_GOAL_DEFAULT_TIMEOUT_S
+        precision_mit = self._hardware.mit_integral_active
+        tolerance = (_MIT_PRECISION_GOAL_TOLERANCE_RAD if precision_mit
+                     else _TRAJECTORY_GOAL_POSITION_TOLERANCE_RAD)
+        settle_timeout = (_MIT_PRECISION_SETTLE_TIMEOUT_S if precision_mit
+                          else _TRAJECTORY_GOAL_DEFAULT_TIMEOUT_S)
+        deadline = time.monotonic() + duration + 2.0 + settle_timeout
         settled_samples = 0
         settle_deadline = None
         while True:
@@ -156,12 +183,12 @@ class ArmActions:
                 )
             if not self._hardware.motion_active():
                 if settle_deadline is None:
-                    settle_deadline = time.monotonic() + _TRAJECTORY_GOAL_DEFAULT_TIMEOUT_S
+                    settle_deadline = time.monotonic() + settle_timeout
                 positions = self._hardware.get_joint_positions()
                 velocities = self._hardware.get_joint_velocities()
                 error = np.max(np.abs(positions - self._hardware.planned_joint_target))
                 if (np.all(np.isfinite(positions)) and np.all(np.isfinite(velocities))
-                        and error <= _TRAJECTORY_GOAL_POSITION_TOLERANCE_RAD
+                        and error <= tolerance
                         and np.max(np.abs(velocities)) <= _TRAJECTORY_GOAL_VELOCITY_TOLERANCE_RAD_S):
                     settled_samples += 1
                     if settled_samples >= _TRAJECTORY_GOAL_SETTLE_SAMPLES:
@@ -169,10 +196,18 @@ class ArmActions:
                 else:
                     settled_samples = 0
                 if time.monotonic() >= settle_deadline:
+                    joint_errors = positions - self._hardware.planned_joint_target
+                    names = self._hardware.joint_names
+                    if np.all(np.isfinite(joint_errors)) and len(names) == len(joint_errors):
+                        worst_idx = int(np.argmax(np.abs(joint_errors)))
+                        details = ",".join(f"{n}:{float(e):.4f}" for n, e in zip(names, joint_errors))
+                        diag = f" worst={names[worst_idx]} errors=[{details}]"
+                    else:
+                        diag = " errors=unavailable"
                     self._hardware.stop_motion()
                     self._hardware.hold_current_position()
                     return self._fail_move_to_pose(
-                        goal_handle, result, f"move_to_pose did not settle: error={error:.6f}rad",
+                        goal_handle, result, f"move_to_pose did not settle: error={error:.6f}rad{diag}",
                         generation=generation,
                     )
             time.sleep(0.02)
@@ -220,6 +255,25 @@ class ArmActions:
 
         targets_pos, targets_vel, point_times = [], [], []
         try:
+            precision_mit = self._hardware.mit_integral_active
+            default_position = (_MIT_PRECISION_GOAL_TOLERANCE_RAD if precision_mit
+                                else _TRAJECTORY_GOAL_POSITION_TOLERANCE_RAD)
+            path_position, path_velocity = _joint_tolerances(
+                getattr(goal, "path_tolerance", []), joint_names, np.inf, np.inf
+            )
+            goal_position, goal_velocity = _joint_tolerances(
+                getattr(goal, "goal_tolerance", []), joint_names, default_position,
+                _TRAJECTORY_GOAL_VELOCITY_TOLERANCE_RAD_S,
+            )
+            goal_time_tolerance = getattr(goal, "goal_time_tolerance", None)
+            seconds = getattr(goal_time_tolerance, "sec", 0)
+            nanoseconds = getattr(goal_time_tolerance, "nanosec", 0)
+            if seconds < 0 or not 0 <= nanoseconds < 1_000_000_000:
+                raise ValueError("goal_time_tolerance must be nonnegative and normalized")
+            settle_timeout_s = float(seconds) + float(nanoseconds) * 1e-9
+            if settle_timeout_s == 0.0:
+                settle_timeout_s = (_MIT_PRECISION_SETTLE_TIMEOUT_S if precision_mit
+                                    else _TRAJECTORY_GOAL_DEFAULT_TIMEOUT_S)
             for point in trajectory.points:
                 stamp = point.time_from_start
                 if stamp.sec < 0 or not 0 <= stamp.nanosec < 1_000_000_000:
@@ -263,7 +317,7 @@ class ArmActions:
                 peak = np.maximum(np.maximum(np.abs(v0), np.abs(v1)), np.abs(a * extremum**2 + b * extremum + v0))
                 if not np.all(np.isfinite(peak)) or np.any(peak > limits + 1e-9):
                     raise ValueError("trajectory exceeds configured joint velocity limits")
-        except (ValueError, TypeError, OverflowError) as exc:
+        except (ValueError, TypeError, OverflowError, RuntimeError) as exc:
             goal_handle.abort()
             result.error_code = FollowJointTrajectory.Result.INVALID_GOAL
             result.error_string = str(exc)
@@ -344,21 +398,23 @@ class ArmActions:
                         result.error_string = "follow_joint_trajectory canceled"
                         return result
 
+                    if (np.any(np.abs(target_pos - positions) > path_position)
+                            or np.any(np.abs(target_vel - velocities) > path_velocity)):
+                        self._hardware.hold_current_position()
+                        goal_handle.abort()
+                        result.error_code = FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
+                        result.error_string = "trajectory exceeded requested path tolerance"
+                        return result
+
                     if now >= t1:
                         break
 
                     time.sleep(_TRAJECTORY_COMMAND_PERIOD_S)
 
-            goal_time_tolerance = getattr(goal, "goal_time_tolerance", None)
-            settle_timeout_s = (
-                float(getattr(goal_time_tolerance, "sec", 0))
-                + float(getattr(goal_time_tolerance, "nanosec", 0)) * 1e-9
-            )
-            if settle_timeout_s <= 0.0:
-                settle_timeout_s = _TRAJECTORY_GOAL_DEFAULT_TIMEOUT_S
             settle_deadline = time.monotonic() + settle_timeout_s
             settled_samples = 0
             final_target = np.asarray(targets_pos[-1], dtype=np.float64)
+            self._hardware.set_joint_position_target(final_target, generation=generation)
             positions = self._hardware.get_joint_positions()
             velocities = self._hardware.get_joint_velocities()
             while time.monotonic() < settle_deadline:
@@ -384,11 +440,20 @@ class ArmActions:
                     np.max(np.abs(final_target - positions))
                 )
                 peak_velocity = float(np.max(np.abs(velocities)))
-                if (
-                    position_error <= _TRAJECTORY_GOAL_POSITION_TOLERANCE_RAD
-                    and peak_velocity
-                    <= _TRAJECTORY_GOAL_VELOCITY_TOLERANCE_RAD_S
-                ):
+                if precision_mit:
+                    feedback = FollowJointTrajectory.Feedback()
+                    feedback.header.stamp = self._node.get_clock().now().to_msg()
+                    feedback.joint_names = self._hardware.joint_names
+                    feedback.desired.positions = final_target.tolist()
+                    feedback.desired.velocities = [0.0] * len(final_target)
+                    feedback.actual.positions = positions.tolist()
+                    feedback.actual.velocities = velocities.tolist()
+                    feedback.error.positions = (final_target - positions).tolist()
+                    feedback.error.velocities = (-velocities).tolist()
+                    goal_handle.publish_feedback(feedback)
+                # The final hold is evaluated against zero joint velocity.
+                if (np.all(np.abs(final_target - positions) <= goal_position)
+                        and np.all(np.abs(velocities) <= goal_velocity)):
                     settled_samples += 1
                     if settled_samples >= _TRAJECTORY_GOAL_SETTLE_SAMPLES:
                         break
@@ -405,16 +470,27 @@ class ArmActions:
                 result.error_code = (
                     FollowJointTrajectory.Result.GOAL_TOLERANCE_VIOLATED
                 )
+                joint_errors = final_target - positions
+                names = self._hardware.joint_names
+                if np.all(np.isfinite(joint_errors)) and len(names) == len(joint_errors):
+                    worst_idx = int(np.argmax(np.abs(joint_errors)))
+                    details = ",".join(f"{n}:{float(e):.4f}" for n, e in zip(names, joint_errors))
+                    diag = f" worst={names[worst_idx]} errors=[{details}]"
+                else:
+                    diag = " errors=unavailable"
                 result.error_string = (
                     "final joint target did not settle: "
                     f"max_position_error={position_error:.6f}rad "
-                    f"peak_velocity={peak_velocity:.6f}rad/s"
+                    f"peak_velocity={peak_velocity:.6f}rad/s{diag}"
                 )
                 return result
 
         except Exception as exc:
             if generation is not None and self._hardware.trajectory_generation == generation:
-                self._hardware.hold_current_position()
+                try:
+                    self._hardware.hold_current_position()
+                except Exception as hold_error:
+                    exc = RuntimeError(f"{exc}; position hold unconfirmed: {hold_error}")
             goal_handle.abort()
             result.error_code = FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
             result.error_string = f"execution failed: {exc}"
@@ -424,10 +500,14 @@ class ArmActions:
                 self._hardware.set_state_machine("IDLE")
                 self._node.publish_arm_status()
 
+        if self._hardware.trajectory_generation != generation or not self._hardware.control_loop_active:
+            goal_handle.abort()
+            result.error_code = FollowJointTrajectory.Result.PATH_TOLERANCE_VIOLATED
+            result.error_string = "position control interrupted before completion"
+            return result
+
         goal_handle.succeed()
         result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
-        positions = self._hardware.get_joint_positions()
-        velocities = self._hardware.get_joint_velocities()
         result.error_string = (
             "joint target accepted "
             f"positions={[float(v) for v in positions]} "

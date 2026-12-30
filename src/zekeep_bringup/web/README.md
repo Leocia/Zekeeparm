@@ -13,7 +13,7 @@ ros2 launch zekeep_bringup web.launch.py
 
 网页地址 `http://127.0.0.1:3001`，ROS 连接 `ws://127.0.0.1:9090`。
 Node 服务与 rosbridge 默认只监听本机；不能直接用另一台电脑访问这些端口。
-该启动文件不启动真机驱动，实机控制需先启动驱动与所需的 MoveIt。
+该启动文件会启动视觉、MoveIt、任务和 AI 后端。若已有真机驱动运行，它们可访问对应 ROS 接口。仅查看模型请使用下方 Node 命令。
 
 服务器使用 Node 内置模块，无需 `npm install`。仅查看模型时可独立运行：
 
@@ -25,45 +25,30 @@ node "$ZKEEP_WS/src/zekeep_bringup/web/server.js"
 `ZKEEP_WS` 则指定源码工作区。若 source 安装包但仍设置 `ZKEEP_WS`，模型会读取该源码目录。
 可选 text-agent/MCP 服务需单独部署，基础模型和 ROS 控制不依赖这些服务。
 
-## 网页相机抓取统一启动
+## 统一一键启动（推荐）
 
-完成安装、设置实际 `ZKEEP_WS` 后，一个终端运行以下命令即可，无需另开驱动终端。
-已有 Conda 时每个新终端还需设置 `ZKEEP_MINIFORGE_DIR="$(conda info --base)"`。
-
-```bash
-"$ZKEEP_WS/tools/start_web_grasp.sh"
-```
-
-脚本按自身路径找到工作区，自动隔离 ROS/SDK 与原视觉 Python 环境，启动网页、
-rosbridge、MoveIt、YOLO＋GraspNet、任务后端和真机驱动。默认使用硬件配置中的
-串口；可用 `--channel /dev/ttyACM0` 覆盖。视觉 Python 沿用本机
-`~/miniforge3/envs/rebotarm/bin/python`，其他电脑可用 `ZKEEP_VISION_PYTHON` 指定。
-SDK 环境沿用 `tools/activate_ros.sh`（默认 `.venv-ros`）。
-
-AI 面板默认只能生成计划。要允许人工确认后执行 AI 计划，使用同一入口：
+完成安装后，一个终端直接运行以下命令即可拉起网页 3D 控制台、rosbridge、MoveIt 2、YOLO＋GraspNet 视觉、任务后端、AI 文本控制与真机驱动（无需分版本或传多套授权参数）：
 
 ```bash
-"$ZKEEP_WS/tools/start_web_grasp.sh" --ai-motion
+cd "$ZKEEP_WS"
+./tools/start_web.sh
+# 如未填写硬件配置中的 channel，可指定：
+# ./tools/start_web.sh --channel /dev/ttyACM0
 ```
 
-已有进程时，先结束任务、放下物体并按 Ctrl+C 等待安全退出，再用上述命令启动。
-打开网页实机控制锁、使能机械臂，在 AI 面板生成新计划，勾选现场监督后点击
-“确认执行计划”。授权不自动使能或执行，计划确认、互斥、取消与碰撞检查保留。
-`--ai-motion` 和只读 `--preview` 不能同时使用；底层 launch 对应参数为
-`ai_motion_authorized:=true`，与视觉任务授权相互独立。
+脚本自动加载 `tools/environment.sh`。标准安装共用 `zekeeparm`。此入口授予运动和重力补偿监督试验权限，现场核验后再使用。使用 AI 文本控制前，在 `tools/environment.sh` 中填入自己的 `ZKEEP_LLM_API_KEY`（制作镜像或分发前请保持为空）。启动后**不会自动使能电机或抓取**，网页控制锁与 AI 计划人工确认保留。
 
 普通网页控制默认关节速度上限为 `0.30 rad/s`、轨迹请求时长为 `2 s`，
 实际时长仍按位移和三次插值的峰值速度自动延长。AI 关节运动峰值上限为
 `0.30 rad/s`；视觉抓放的预抓搬运、放置和返回 Ready 上限为 `0.30 rad/s`，
 下降、抬升仍限制在 `0.10 rad/s`。闭爪接触确认、释放停留、碰撞及到位检查保留。
 
-启动允许网页中的人工监督控制，但不自动使能、不自动回 Ready、不自动抓取。
 打开 `http://127.0.0.1:3001`，连接 `ws://127.0.0.1:9090`：
 
-1. 核对现场、急停、关节反馈、工作台高度和搬运目标。
+1. 核对现场、关节反馈、工作台高度和搬运目标。
 2. 打开网页控制锁并点击“使能”；必要时执行已验证的 Ready 姿态。
 3. 保持机械臂静止，在“LLM / MCP 文本控制”查询“当前桌上有什么”，检查检测结果。
-4. 使用 `--ai-motion` 启动后，可输入“抓取红色物块”，生成并核对计划，勾选现场监督后确认执行。
+4. 输入“抓取红色物块”，生成并核对计划，勾选现场监督后点击“确认执行计划”。
 
 拆分夹取和放置：输入“仅夹取红块，不放置”，确认计划为
 `pick_color`、`color=red`、`place_after=false`。成功后机械臂抬升并保持夹持，
@@ -95,7 +80,7 @@ YOLO 类别配置和画面。默认类别已加入 `purple block`，可输入“
 
 GraspNet 的 `grasps=0/27/214` 表示宽度筛选后剩 0 个、目标筛选后 27 个、
 碰撞筛选后 214 个。`width=[0.072,0.082]m` 是候选夹爪开口范围；当前
-`robot.gripper_max_width_m=0.06517241379310346`（约 65.17 mm），超限候选全部拒绝，状态同时显示宽度限值。
+`robot.gripper_max_width_m=0.062`（62 mm，交付标定），超限候选全部拒绝，状态同时显示宽度限值。
 不要为绕过拒绝而扩大实机夹爪限值。
 
 YOLO/GraspNet 抓取在任务开始时选取一次新鲜、已标定且机械臂静止的 RGB-D
@@ -125,9 +110,11 @@ AI Action 失败时显示后端具体原因，保留原有停止、取消及限�
 传给 AI 后端。视觉进程不连接机械臂串口，原 CLI 的直接 SDK 流程仍保留。
 
 驱动缺失、SDK 环境错误或连接失败时，网页与视觉后端继续运行，实机抓取不可用；
-MoveIt 退出也不会关闭网页。加载视觉权重需要等待；后端画面话题仍为
-`/zekeep/web/camera/image_raw`，网页不再显示画面。只读模式使用同一个入口加 `--preview`，
-不启动驱动，也不授权运动；检测查询仍要求有效标定与新鲜的静止关节反馈。
+MoveIt 退出也不会关闭网页。加载视觉权重需要等待（相机打开与 YOLO 管线并行初始化）；
+后端画面话题仍为 `/zekeep/web/camera/image_raw`，网页不再显示画面。
+仅查看 3D 模型时可直接运行 `node "$ZKEEP_WS/src/zekeep_bringup/web/server.js"`；
+仅启动网页栈而不启驱动可直接运行 `ros2 launch zekeep_bringup web.launch.py`。
+检测查询仍要求有效运行时标定与新鲜的静止关节反馈。
 
 结束任务并放下物体后，按一次 Ctrl+C。脚本先让驱动安全退出，保留 MoveIt 到
 驱动退出成功，再关闭网页和视觉。回零失败时保留驱动、保持控制和 MoveIt；
@@ -149,9 +136,7 @@ python -m colcon build --base-paths src \
 新电脑先按 [SDK 安装说明](../../../docs/SDK_INSTALL.md)和视觉安装说明配置环境。
 新增执行接口仍需现场低速验收，自动检查不等于实机验收。
 
-高级用法仍保留 `ros2 launch zekeep_bringup web_grasp.launch.py`（不包含驱动，
-默认不授权运动）；原固定姿态方案可选择 `grasp_backend:=fixed`，其人工确认
-参数要求不变。
+底层统一由 `ros2 launch zekeep_bringup web.launch.py` 拉起网页、rosbridge、AI、MoveIt、任务与视觉服务（由 `./tools/start_web.sh` 协同真机驱动有序启停）。
 
 ## 网页功能
 
@@ -182,9 +167,9 @@ Pose 输入使用 ROS `base_link` 坐标系，单位米。网页模型转换为 
 Three.js = (ROS X, ROS Z, -ROS Y)
 ```
 
-J1 `±2.58 rad`、J2 `0–3.7 rad`、J3 `-0.01–3.7 rad`、J4–J6 `±1.57 rad`，与 ROS 模型一致。
-夹爪界面开口 0–70 mm，实机换算读取控制器的只读参数；当前配置为电机
-0–1.15 rad / 0–70 mm。没有取得有效配置时拒绝实机夹爪命令。URDF `gripper_joint` 表示单指平移 0–0.035 m。
+J1 `±2.58 rad`、J2 `0–3.7 rad`、J3 `0.00–3.7 rad`、J4–J6 `±1.57 rad`，与 ROS 模型一致。
+夹爪界面开口 0–62 mm，实机换算读取控制器的只读参数；当前配置为电机
+0–1.30 rad / 0–62 mm（交付标定）。没有取得有效配置时拒绝实机夹爪命令。URDF `gripper_joint` 表示单指平移 0–0.031 m。
 
 ## 实机安全
 
@@ -213,18 +198,12 @@ J1 `±2.58 rad`、J2 `0–3.7 rad`、J3 `-0.01–3.7 rad`、J4–J6 `±1.57 rad`
 ros2 launch zekeep_bringup web_tasks.launch.py   perception_root:="$ZKEEP_WS/src/zekeep_grasp"
 ```
 
-默认不授权运动，不打开相机。现场授权后再设置 `motion_authorized:=true`、`start_vision:=true`。
-抓取还要求确认抓取姿态、量测物体尺寸与工作台，显式设置 `grasp_geometry_confirmed:=true`。
+当前默认参数为 `motion_authorized:=true`、`start_vision:=false`、`grasp_backend:=fixed`、
+`grasp_geometry_confirmed:=false`（不启动驱动，不自动使能；需禁止运动时显式传 `motion_authorized:=false`）。
+启用相机需传 `start_vision:=true`；使用旧固定几何后端抓取还要求确认抓取姿态、量测物体尺寸与工作台，
+显式设置 `grasp_geometry_confirmed:=true`。
 ## 文本控制
 
-侧栏保留“LLM / MCP 文本控制”“MCP 工具调试”。MuJoCo 入口及其网页轮询已移除；独立仿真后端仍可单独使用。
-
-```bash
-ros2 launch zekeep_bringup web_ai.launch.py  # 默认禁止运动；密钥只在后端环境
-```
-
-AI 服务默认地址为本机 8082，可在网页启动前用 `ZKEEP_TEXT_AGENT_URL` 指定实际本机地址；网页不能自行改变代理目标。Pose 预览仅开放只读 `/compute_ik` 服务。更新本次修改后需重启 rosbridge 以加载服务白名单，并强制刷新网页。
+侧栏保留“LLM / MCP 文本控制”“MCP 工具调试”。AI 服务默认地址为本机 8082（已随 `./tools/start_web.sh` / `web.launch.py` 一并启动并授权人工确认执行），可在启动前用 `ZKEEP_TEXT_AGENT_URL` 指定实际本机地址。Pose 预览仅开放只读 `/compute_ik` 服务。
 
 具体契约和配置：[AI README](../../zekeep_llm/README.md)、[独立仿真 README](../../zekeep_sim/README.md)。
-
-`web.launch.py` 现在默认同时启动文本 LLM/MCP 后端（8082），运动授权仍为 false。已有独立 AI 服务时，使用 `start_ai:=false` 避免端口冲突。相机、实机控制器和物理仿真仍分别按需启动。

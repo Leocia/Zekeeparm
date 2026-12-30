@@ -5,12 +5,12 @@ const NS = 'zekeep';
  const URL_STORAGE_KEY = 'zekeep.ros.url';
   function loadSavedUrl() { try { return localStorage.getItem(URL_STORAGE_KEY) || ''; } catch (_) { return ''; } }
   function saveUrl(url) { try { localStorage.setItem(URL_STORAGE_KEY, url); } catch (_) {} }
- const OPEN_GRIPPER_M = 0.07;
+ const OPEN_GRIPPER_M = 0.062;
   const CLOSE_GRIPPER_M = 0;
   let gripperMapping = null;
   const GRIPPER_BASE_GAP_M = 0.014;
-  const GRIPPER_VISUAL_TRAVEL_M = 0.057;
-  const GRIPPER_EFFECTIVE_GAP_M = 0.071;
+  const GRIPPER_EFFECTIVE_GAP_M = OPEN_GRIPPER_M;
+  const GRIPPER_VISUAL_TRAVEL_M = GRIPPER_EFFECTIVE_GAP_M - GRIPPER_BASE_GAP_M;
   const GRASP_SQUEEZE_M = 0.004;
   const MIN_OBJECT_GRASP_M = 0.018;
   const VISION_TRANSIT_Z_M = 0.32;
@@ -200,7 +200,7 @@ const NS = 'zekeep';
       const values = result.values || [];
       const [open, close, width] = values.map((value) => value.type === 3 ? value.double_value : NaN);
       if (values.length !== 3 || ![open, close, width].every(Number.isFinite)
-          || open <= close || width <= 0 || width > 0.07) throw new Error(t('p01.mappingUnavailable'));
+          || open <= close || width <= 0 || width > OPEN_GRIPPER_M) throw new Error(t('p01.mappingUnavailable'));
       gripperMapping = { open, close, width };
       if (mappingStatus) mappingStatus.textContent = t('p01.mapping', { open, close, mm: width * 1000 });
     } catch (error) {

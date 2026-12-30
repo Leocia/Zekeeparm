@@ -32,8 +32,8 @@ ros2 launch zekeep_moveit_config hardware.launch.py arm_namespace:=zekeep
 - `config/zekeep.srdf`：`arm` 链从 `base_link` 到 `link6`；`gripper` 包含 `gripper_joint`。
 - 命名姿态：`planning_initial`、`ready_pose`、`open`、`closed`。
 - `ready_pose` 与视觉配置的 `official_sdk.ready_joints` 对齐，以关节值为准。
-- J1 `[-2.58, 2.58] rad`，J2 `[0, 3.7] rad`，J3 `[-0.01, 3.7] rad`，J4–J6 `[-1.57, 1.57] rad`。
-- `gripper_joint` 是平移关节，`open=0.035 m`、`closed=0 m`，不是电机弧度。
+- J1 `[-2.58, 2.58] rad`，J2 `[0, 3.7] rad`，J3 `[0.00, 3.7] rad`，J4–J6 `[-1.57, 1.57] rad`。
+- `gripper_joint` 是平移关节，`open=0.031 m`、`closed=0 m`，不是电机弧度。
 - `kinematics.yaml`、`ompl_planning.yaml`、`joint_limits.yaml` 管理 IK、规划和限位。
 - `moveit_controllers.yaml` 管理执行接口，命名空间须与驱动、客户端一致。
 - URDF 使用 bringup 主模型；旧 rod 连杆已移除，碰撞豁免以当前 SRDF 为准。
@@ -47,8 +47,11 @@ ros2 launch zekeep_moveit_config hardware.launch.py arm_namespace:=zekeep
 ros2 launch zekeep_moveit_config pick_and_place.launch.py sim:=true auto_start:=false
 ```
 
-该入口默认 `sim=true`、`auto_start=true`，与 carry 的默认值不同。
-真机使用前先核对其独立点位参数，不要同时运行两个搬运任务。
+该入口默认 `sim=true`、`auto_start=false`：仿真也要显式传
+`auto_start:=true` 才自动执行。真机自动执行须显式传
+`sim:=false auto_start:=true`，且驱动须已用 `motion_authorized:=true`
+（及重力补偿监督试验授权）启动。真机使用前先核对其独立点位参数，
+不要同时运行两个搬运任务。
 
 ## 排错
 

@@ -65,7 +65,9 @@ class PickAndPlaceNode(Node):
         super().__init__("pick_and_place_node")
 
         self.declare_parameter("sim", True)
-        self.declare_parameter("auto_start", True)
+        # Default locked: direct `ros2 run` must not auto-run the task;
+        # the launch file passes auto_start explicitly.
+        self.declare_parameter("auto_start", False)
         self._declare_task_parameters()
         self._load_parameters()
 
@@ -121,7 +123,7 @@ class PickAndPlaceNode(Node):
             "gripper.joint_name": "gripper_joint",
             "gripper.open_named_target": "open",
             "gripper.close_named_target": "closed",
-            "gripper.open_position": 0.035,
+            "gripper.open_position": 0.031,
             "gripper.close_position": 0.0,
             "gripper.hardware_open_position": 1.30,
             "gripper.hardware_close_position": 0.0,

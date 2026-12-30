@@ -283,7 +283,7 @@
     <parent link="gripper_base" />
     <child link="left_link" />
     <axis xyz="1 0 0" />
-    <limit lower="0" upper="0.035" effort="10" velocity="0.05" />
+    <limit lower="0" upper="0.031" effort="10" velocity="0.05" />
   </joint>
 
   <joint name="right_joint" type="prismatic">
@@ -292,7 +292,7 @@
     <parent link="gripper_base" />
     <child link="right_link" />
     <axis xyz="-1 0 0" />
-    <limit lower="0" upper="0.035" effort="10" velocity="0.05" />
+    <limit lower="0" upper="0.031" effort="10" velocity="0.05" />
     <mimic joint="gripper_joint" multiplier="1" offset="0" />
   </joint>
 

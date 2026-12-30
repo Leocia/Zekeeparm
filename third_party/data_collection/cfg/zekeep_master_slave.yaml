@@ -1,0 +1,18 @@
+task_description: "把红色方块放入托盘"
+num_episodes: 50
+save_rate: 10
+skip_static_data: true
+
+hdf5_cfg:
+  dataset_dir: "../../data/aloha_act"
+  task_name: "zekeep_pick_place"
+
+robotic_arm_cfg:
+  collection_type: "zekeep_master_slave"
+  teleop_config: "../../src/zekeep_teleop/configs/zhongling_b601_teleop.yaml"
+  hardware_config: "../../src/zekeep_bringup/config/zekeep_hardware.yaml"
+  hw_yaml: null
+
+camera_cfg:
+  camera_names: ["cam_right_wrist", "cam_high"]
+  record_config: "../../src/zekeep_embodied/configs/record.yaml"

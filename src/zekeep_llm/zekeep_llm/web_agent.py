@@ -12,7 +12,7 @@ from .planner import MUTATING_TOOLS, READ_ONLY_TOOLS, LEASED_TOOLS, DELEGATED_TO
 
 
 class AgentSession:
-    def __init__(self, planner, robot, *, motion_authorized=False, lease=None, clock=time.monotonic):
+    def __init__(self, planner, robot, *, motion_authorized=True, lease=None, clock=time.monotonic):
         self.planner, self.robot, self.lease = planner, robot, lease
         self.motion_authorized, self.clock = motion_authorized, clock
         self.lock = threading.Lock()

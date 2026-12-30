@@ -26,11 +26,11 @@
     ],
     "gripper_joint": [
       0.0,
-      0.035
+      0.031
     ],
     "right_joint": [
       0.0,
-      0.035
+      0.031
     ]
   },
   "homePose": {
@@ -80,5 +80,5 @@
       "z": 0.025999999999999995
     }
   },
-  "modelVersion": "fcc04bde8397"
+  "modelVersion": "b5dc4808455b"
 }

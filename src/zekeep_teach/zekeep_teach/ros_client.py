@@ -7,6 +7,7 @@ import math
 import threading
 import time
 from typing import Any, Sequence
+from uuid import uuid4
 
 import numpy as np
 
@@ -111,6 +112,7 @@ class TeachRosClient:
     ) -> None:
         import rclpy
         from action_msgs.msg import GoalStatus
+        from action_msgs.srv import CancelGoal
         from builtin_interfaces.msg import Duration
         from control_msgs.action import FollowJointTrajectory
         from rclpy.action import ActionClient
@@ -119,9 +121,12 @@ class TeachRosClient:
         from sensor_msgs.msg import JointState
         from std_srvs.srv import Trigger
         from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+        from unique_identifier_msgs.msg import UUID
 
         self._rclpy = rclpy
         self._GoalStatus = GoalStatus
+        self._CancelGoal = CancelGoal
+        self._UUID = UUID
         self._Duration = Duration
         self._FollowJointTrajectory = FollowJointTrajectory
         self._JointTrajectory = JointTrajectory
@@ -142,8 +147,9 @@ class TeachRosClient:
         )
         self._cache = JointStateCache()
         self._active_goal = None
-        self._cancel_requested_goal = None
+        self._unconfirmed_goal = None
         self._action_starting = False
+        self._closing = False
         self._active_goal_lock = threading.Lock()
 
         ns = str(namespace).strip("/")
@@ -166,6 +172,9 @@ class TeachRosClient:
             FollowJointTrajectory,
             f"/{ns}/follow_joint_trajectory",
         )
+        self._action_endpoints = {
+            self._follow_joint_trajectory_client: (f"/{ns}/follow_joint_trajectory", FollowJointTrajectory),
+        }
         self._gc_start_client = self._node.create_client(
             Trigger,
             f"/{ns}/gravity_compensation/start",
@@ -458,66 +467,190 @@ class TeachRosClient:
     def stop_and_hold(self) -> None:
         self._call_trigger_service(self._stop_client, "stop and hold")
 
-    def _run_action(
-        self,
-        client: Any,
-        goal: Any,
-        timeout_s: float,
-        *,
-        cancel_event: threading.Event | None = None,
-    ) -> Any:
+    def _run_action(self, client, goal, timeout_s: float, *, cancel_event=None):
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("ROS action cancelled before sending")
         with self._active_goal_lock:
-            if self._active_goal is not None or self._action_starting:
-                raise RuntimeError("another ROS action is already active")
-            self._action_starting = True
-        try:
-            goal_handle = self._wait_future(
-                client.send_goal_async(goal),
-                self._timeout_s,
-            )
-            if goal_handle is None or not goal_handle.accepted:
-                raise RuntimeError("ROS action goal rejected")
-        finally:
-            with self._active_goal_lock:
-                self._action_starting = False
+            pending = self._unconfirmed_goal
+        if pending is not None:
+            self._recover_goal_by_id(pending, self._timeout_s)
+        goal_id = self._UUID(uuid=list(uuid4().bytes))
         with self._active_goal_lock:
-            self._active_goal = goal_handle
-            self._cancel_requested_goal = None
-        try:
+            if (self._closing or self._active_goal is not None or self._action_starting
+                    or self._unconfirmed_goal is not None):
+                raise RuntimeError("another ROS action is active or its termination is unconfirmed")
             if cancel_event is not None and cancel_event.is_set():
-                self.cancel_active()
+                raise RuntimeError("ROS action cancelled before sending")
+            self._action_starting = True
+        send_future = None
+        try:
+            send_future = client.send_goal_async(goal, goal_uuid=goal_id)
+            goal_handle = self._wait_future(send_future, self._timeout_s, cancel_event=cancel_event)
+        except BaseException:
+            with self._active_goal_lock:
+                if send_future is None:
+                    self._action_starting = False
+                else:
+                    pending = (client, goal_id)
+                    self._unconfirmed_goal = pending
+                    self._action_starting = False
+            if send_future is not None:
+                send_future.add_done_callback(lambda future: self._cancel_late_goal(future, pending))
+            raise
+        if goal_handle is None:
+            with self._active_goal_lock:
+                self._unconfirmed_goal = (client, goal_id)
+                self._action_starting = False
+            raise RuntimeError("ROS action acceptance unconfirmed")
+        with self._active_goal_lock:
+            if goal_handle.accepted:
+                self._active_goal = goal_handle
+            self._action_starting = False
+        if not goal_handle.accepted:
+            raise RuntimeError("ROS action goal rejected")
+
+        terminal = False
+        try:
             wrapped = self._wait_future(
                 goal_handle.get_result_async(),
                 max(float(timeout_s), self._timeout_s),
+                cancel_event=cancel_event,
             )
-            if wrapped is None:
-                raise TimeoutError("ROS action returned no result")
+            terminal = self._result_is_terminal(wrapped)
+            if not terminal:
+                raise RuntimeError("ROS action returned no confirmed terminal result")
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("ROS action cancelled")
             if wrapped.status != self._GoalStatus.STATUS_SUCCEEDED:
-                raise RuntimeError(getattr(wrapped.result, "message", "action failed"))
+                message = (
+                    getattr(wrapped.result, "message", "")
+                    or getattr(wrapped.result, "error_string", "")
+                    or "action failed"
+                )
+                raise RuntimeError(message)
             return wrapped.result
-        except BaseException:
-            try:
-                self.cancel_active()
-            except Exception:
-                pass
+        except BaseException as action_error:
+            if not terminal:
+                try:
+                    self._cancel_and_confirm(goal_handle, 2.0)
+                    terminal = True
+                except Exception as cancel_error:
+                    raise RuntimeError(f"{action_error}; Action termination unconfirmed: {cancel_error}") from action_error
             raise
         finally:
-            with self._active_goal_lock:
-                if self._active_goal is goal_handle:
-                    self._active_goal = None
-                if self._cancel_requested_goal is goal_handle:
-                    self._cancel_requested_goal = None
+            if terminal:
+                self._clear_goal_tracking(goal_handle)
+
+    def _result_is_terminal(self, wrapped) -> bool:
+        return wrapped is not None and wrapped.status in (
+            self._GoalStatus.STATUS_SUCCEEDED,
+            self._GoalStatus.STATUS_CANCELED,
+            self._GoalStatus.STATUS_ABORTED,
+        )
+
+    def _clear_goal_tracking(self, goal) -> None:
+        with self._active_goal_lock:
+            if self._active_goal is goal:
+                self._active_goal = None
+
+    def _cancel_late_goal(self, future, pending) -> None:
+        """Keep the original UUID available for recovery if the response fails."""
+        try:
+            goal = future.result()
+        except Exception as exc:
+            self._node.get_logger().error(f"ROS action acceptance unconfirmed: {exc}; cancel can retry by UUID")
+            return
+        if goal is None:
+            self._node.get_logger().error("ROS action acceptance unconfirmed; cancel can retry by UUID")
+            return
+        with self._active_goal_lock:
+            if self._unconfirmed_goal is not pending:
+                return
+            if goal.accepted:
+                self._active_goal = goal
+            self._unconfirmed_goal = None
+            self._action_starting = False
+        if goal.accepted:
+            threading.Thread(target=self._cancel_late_goal_and_confirm,
+                             args=(goal,), daemon=True).start()
+
+    def _recover_goal_by_id(self, pending, timeout_s: float) -> None:
+        """Recover without a goal handle using the same goal ID on both services."""
+        action_client, goal_id = pending
+        action_name, action_type = self._action_endpoints[action_client]
+        deadline = time.monotonic() + float(timeout_s)
+        cancel_client = self._node.create_client(self._CancelGoal, f"{action_name}/_action/cancel_goal")
+        result_client = None
+        try:
+            result_service = action_type.Impl.GetResultService
+            result_client = self._node.create_client(result_service, f"{action_name}/_action/get_result")
+            if not cancel_client.wait_for_service(timeout_sec=max(0.0, deadline - time.monotonic())):
+                raise TimeoutError("ROS action cancellation service unavailable")
+            if not result_client.wait_for_service(timeout_sec=max(0.0, deadline - time.monotonic())):
+                raise TimeoutError("ROS action result service unavailable")
+            cancel = self._CancelGoal.Request()
+            cancel.goal_info.goal_id = goal_id
+            cancel_client.call_async(cancel)
+            result = result_service.Request()
+            result.goal_id = goal_id
+            wrapped = self._wait_future(result_client.call_async(result), max(0.0, deadline - time.monotonic()))
+            if not self._result_is_terminal(wrapped):
+                status = None if wrapped is None else wrapped.status
+                raise RuntimeError(
+                    f"{action_name} goal {bytes(goal_id.uuid).hex()} termination unconfirmed: "
+                    f"status={status}; retry cancellation"
+                )
+        finally:
+            if result_client is not None:
+                self._node.destroy_client(result_client)
+            self._node.destroy_client(cancel_client)
+        with self._active_goal_lock:
+            if self._unconfirmed_goal is pending:
+                self._unconfirmed_goal = None
+                self._action_starting = False
+            if self._active_goal is not None and self._active_goal.goal_id == goal_id:
+                self._active_goal = None
+
+    def _cancel_late_goal_and_confirm(self, goal) -> None:
+        try:
+            self._cancel_and_confirm(goal, self._timeout_s)
+        except Exception as exc:
+            self._node.get_logger().error(f"Late ROS action termination unconfirmed: {exc}")
+            return
+        self._clear_goal_tracking(goal)
+
+    def _cancel_and_confirm(self, goal, timeout_s: float) -> None:
+        try:
+            self._wait_future(goal.cancel_goal_async(), timeout_s)
+        except Exception:
+            # A goal may have completed while cancellation was in flight.
+            # Verify its result before clearing ownership even in that case.
+            pass
+        wrapped = self._wait_future(goal.get_result_async(), timeout_s)
+        if not self._result_is_terminal(wrapped):
+            status = None if wrapped is None else wrapped.status
+            raise RuntimeError(f"ROS action termination unconfirmed: status={status}")
 
     def cancel_active(self, timeout_s: float = 2.0) -> None:
-        """Cancel the active trajectory goal, if one exists."""
-        with self._active_goal_lock:
-            goal = self._active_goal
-            if goal is None or self._cancel_requested_goal is goal:
+        """Wait for an in-flight goal response and confirm its terminal result."""
+        deadline = time.monotonic() + float(timeout_s)
+        while True:
+            with self._active_goal_lock:
+                goal = self._active_goal
+                pending = self._action_starting
+                unconfirmed = self._unconfirmed_goal
+            if unconfirmed is not None:
+                self._recover_goal_by_id(unconfirmed, max(0.0, deadline - time.monotonic()))
                 return
-            self._cancel_requested_goal = goal
-        self._wait_future(goal.cancel_goal_async(), timeout_s)
+            if goal is not None:
+                self._cancel_and_confirm(goal, max(0.0, deadline - time.monotonic()))
+                self._clear_goal_tracking(goal)
+                return
+            if not pending:
+                return
+            if time.monotonic() >= deadline:
+                raise TimeoutError("ROS action acceptance unconfirmed; cancellation pending")
+            time.sleep(0.01)
 
     def _call_trigger_service(
         self,
@@ -538,9 +671,11 @@ class TeachRosClient:
             raise RuntimeError(f"{label} failed: {message}")
 
     @staticmethod
-    def _wait_future(future: Any, timeout_s: float) -> Any:
+    def _wait_future(future: Any, timeout_s: float, *, cancel_event=None) -> Any:
         deadline = time.monotonic() + float(timeout_s)
         while not future.done():
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("ROS request cancelled")
             if time.monotonic() >= deadline:
                 raise TimeoutError("ROS request timed out")
             time.sleep(0.01)
@@ -548,10 +683,9 @@ class TeachRosClient:
 
     def close(self) -> None:
         """Stop ROS execution, destroy the node, and release owned rclpy."""
-        try:
-            self.cancel_active()
-        except Exception:
-            pass
+        with self._active_goal_lock:
+            self._closing = True
+        self.cancel_active()
         self._executor.shutdown(timeout_sec=2.0)
         if self._spin_thread.is_alive():
             self._spin_thread.join(timeout=2.0)

@@ -6,6 +6,7 @@
 
     rebotarm = RebotArm()   # 自动读取 rebotarm_dm.yaml
     rebotarm.connect()
+    rebotarm.set_joint_mapping()  # model coords; required for POS_VEL end-pose motion
     rebotarm.arm.enable()
     rebotarm.gripper.enable()
     rebotarm.arm.mode_pos_vel()       # arm 组切换模式
@@ -20,11 +21,12 @@
     rebotarm.disconnect()
 """
 
-from .rebotarm import RebotArm, JointGroup, JointCfg, load_cfg
+from .rebotarm import RebotArm, JointGroup, JointCfg, JointMapping, load_cfg
 
 __all__ = [
     "RebotArm",
     "JointGroup",
     "JointCfg",
     "load_cfg",
+    "JointMapping",
 ]

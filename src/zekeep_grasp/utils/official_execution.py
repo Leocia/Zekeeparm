@@ -28,7 +28,7 @@ class OfficialMotionPlan:
     poses: tuple[np.ndarray, np.ndarray, np.ndarray]
     joint_targets: tuple[np.ndarray, np.ndarray, np.ndarray]
     jaw_width_m: float
-    open_width_m: float = 0.070
+    open_width_m: float = 0.062
 
 
 def execute_motion_plan(
@@ -123,14 +123,14 @@ def build_motion_plan(
         max_segment_joint_delta_rad=float(
             official_cfg.get("max_segment_joint_delta_rad", 1.0)
         ),
-        gripper_max_width_m=float(robot_cfg.get("gripper_max_width_m", 0.07)),
+        gripper_max_width_m=float(robot_cfg.get("gripper_max_width_m", 0.062)),
         start_joints=start_joints,
     )
     return OfficialMotionPlan(
         poses,
         joint_targets,
         float(grasp.jaw_width_m),
-        float(robot_cfg.get("gripper_max_width_m", 0.07)),
+        float(robot_cfg.get("gripper_max_width_m", 0.062)),
     )
 
 
@@ -173,7 +173,7 @@ def build_place_motion_plan(
         max_segment_joint_delta_rad=float(
             official_cfg.get("max_segment_joint_delta_rad", 1.0)
         ),
-        gripper_max_width_m=float(robot_cfg.get("gripper_max_width_m", 0.07)),
+        gripper_max_width_m=float(robot_cfg.get("gripper_max_width_m", 0.062)),
         start_joints=start_joints,
     )
     return OfficialMotionPlan(poses, joint_targets, jaw_width_m)
@@ -260,7 +260,7 @@ def validate_execution_targets(
     workspace: dict,
     min_tcp_z_m: float,
     max_segment_joint_delta_rad: float,
-    gripper_max_width_m: float = 0.070,
+    gripper_max_width_m: float = 0.062,
     start_joints: np.ndarray | None = None,
 ) -> None:
     if not np.isfinite(jaw_width_m):

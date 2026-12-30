@@ -232,36 +232,79 @@ def retime_path(
     *,
     max_velocity_rad_s: float,
     minimum_segment_s: float,
+    preserve_timing: bool = False,
+    max_acceleration_rad_s2: float | None = None,
+    smoothing_time_s: float = 0.0,
+    max_smoothing_deviation_rad: float = 0.01,
 ) -> list[RetimedWaypoint]:
-    """Create a bounded-velocity Hermite replay path from captured samples."""
+    """Build a Hermite path, uniformly slowing recorded timing when required."""
     maximum_velocity = float(max_velocity_rad_s)
     minimum_duration = float(minimum_segment_s)
     if not math.isfinite(maximum_velocity) or maximum_velocity <= 0.0:
         raise ValueError("maximum replay velocity must be finite and positive")
     if not math.isfinite(minimum_duration) or minimum_duration <= 0.0:
         raise ValueError("minimum segment duration must be finite and positive")
+    if max_acceleration_rad_s2 is not None and (
+        not math.isfinite(max_acceleration_rad_s2) or max_acceleration_rad_s2 <= 0.0
+    ):
+        raise ValueError("maximum replay acceleration must be finite and positive")
     if len(samples) < 2:
         raise ValueError("continuous replay requires at least two path samples")
+    if not math.isfinite(smoothing_time_s) or smoothing_time_s < 0.0:
+        raise ValueError("smoothing time must be finite and nonnegative")
+    if not math.isfinite(max_smoothing_deviation_rad) or max_smoothing_deviation_rad <= 0.0:
+        raise ValueError("maximum smoothing deviation must be finite and positive")
 
     positions = [_validate_joint_positions(sample.positions) for sample in samples]
+    captured = [_validate_capture_timestamp(sample.captured_s) for sample in samples]
+    if any(end <= start for start, end in zip(captured, captured[1:])):
+        raise ValueError("continuous path timestamps must be strictly increasing")
     times = [0.0]
-    for start, target in zip(positions, positions[1:]):
-        displacement = float(np.max(np.abs(target - start)))
-        duration = max(minimum_duration, displacement / maximum_velocity)
-        times.append(times[-1] + duration)
+    if preserve_timing:
+        times = [timestamp - captured[0] for timestamp in captured]
+        if smoothing_time_s > 0.0:
+            positions = _smooth_recorded_positions(
+                positions, times, smoothing_time_s, max_smoothing_deviation_rad,
+            )
+    else:
+        for start, target in zip(positions, positions[1:]):
+            displacement = float(np.max(np.abs(target - start)))
+            duration = max(minimum_duration, displacement / maximum_velocity)
+            times.append(times[-1] + duration)
 
     velocities = [np.zeros(len(ARM_JOINT_NAMES), dtype=np.float64)]
     for index in range(1, len(positions) - 1):
-        span_s = times[index + 1] - times[index - 1]
-        velocity = (positions[index + 1] - positions[index - 1]) / span_s
-        velocities.append(
-            np.clip(velocity, -maximum_velocity, maximum_velocity)
-        )
+        if preserve_timing:
+            before = times[index] - times[index - 1]
+            after = times[index + 1] - times[index]
+            left = (positions[index] - positions[index - 1]) / before
+            right = (positions[index + 1] - positions[index]) / after
+            same_direction = ((left > 0) & (right > 0)) | ((left < 0) & (right < 0))
+            velocity = np.zeros(len(ARM_JOINT_NAMES), dtype=np.float64)
+            # Shape-preserving tangents keep pauses flat and prevent overshoot.
+            w1, w2 = 2 * after + before, after + 2 * before
+            velocity[same_direction] = (w1 + w2) / (
+                w1 / left[same_direction] + w2 / right[same_direction]
+            )
+        else:
+            span_s = times[index + 1] - times[index - 1]
+            velocity = np.clip(
+                (positions[index + 1] - positions[index - 1]) / span_s,
+                -maximum_velocity, maximum_velocity,
+            )
+        velocities.append(velocity)
     velocities.append(np.zeros(len(ARM_JOINT_NAMES), dtype=np.float64))
 
     peak_velocity = _peak_hermite_velocity(positions, velocities, times)
-    if peak_velocity > maximum_velocity:
-        scale = peak_velocity / maximum_velocity
+    scale = max(1.0, peak_velocity / maximum_velocity)
+    if preserve_timing:
+        scale = max(scale, minimum_duration / min(np.diff(times)))
+    if max_acceleration_rad_s2 is not None:
+        peak_acceleration = _peak_hermite_acceleration(positions, velocities, times)
+        scale = max(scale, math.sqrt(peak_acceleration / max_acceleration_rad_s2))
+    if not math.isfinite(scale) or not np.all(np.isfinite(velocities)):
+        raise ValueError("replay timing or derivatives are not finite")
+    if scale > 1.0:
         times = [timestamp * scale for timestamp in times]
         velocities = [velocity / scale for velocity in velocities]
 
@@ -273,6 +316,45 @@ def retime_path(
         )
         for timestamp, position, velocity in zip(times, positions, velocities)
     ]
+
+
+def _smooth_recorded_positions(
+    positions: Sequence[np.ndarray],
+    times: Sequence[float],
+    sigma_s: float,
+    maximum_deviation: float,
+) -> list[np.ndarray]:
+    """Time-windowed convex averaging; keep endpoints and bound sample deviation."""
+    original = np.asarray(positions, dtype=np.float64)
+    timestamps = np.asarray(times, dtype=np.float64)
+    smoothed = original.copy()
+    for index in range(1, len(times) - 1):
+        low = np.searchsorted(timestamps, timestamps[index] - 3 * sigma_s, side="left")
+        high = np.searchsorted(timestamps, timestamps[index] + 3 * sigma_s, side="right")
+        weights = np.exp(-0.5 * ((timestamps[low:high] - timestamps[index]) / sigma_s)**2)
+        smoothed[index] = (weights / weights.sum()) @ original[low:high]
+    # One common blend preserves the averaging's joint-range bounds.
+    delta = smoothed - original
+    peak = float(np.max(np.abs(delta)))
+    blend = min(1.0, maximum_deviation / peak) if peak else 1.0
+    return [position.copy() for position in original + blend * delta]
+
+
+def _peak_hermite_acceleration(
+    positions: Sequence[np.ndarray],
+    velocities: Sequence[np.ndarray],
+    times: Sequence[float],
+) -> float:
+    peak = 0.0
+    for index in range(len(positions) - 1):
+        duration = times[index + 1] - times[index]
+        delta = positions[index + 1] - positions[index]
+        v0, v1 = velocities[index:index + 2]
+        # A cubic's acceleration is linear; extrema are at segment endpoints.
+        start = 6 * delta / duration**2 - (4 * v0 + 2 * v1) / duration
+        end = -6 * delta / duration**2 + (2 * v0 + 4 * v1) / duration
+        peak = max(peak, float(np.max(np.abs(start))), float(np.max(np.abs(end))))
+    return peak
 
 
 def _peak_hermite_velocity(

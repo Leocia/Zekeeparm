@@ -1,7 +1,12 @@
 teaching:
-  # Supervised keyboard tool only; these are conservative initial values.
+  # Supervised use only; validate replay limits on each installation.
   sample_rate_hz: 20.0
-  replay_max_velocity_rad_s: 0.15
+  replay_max_velocity_rad_s: 0.15  # Approach-to-start and discrete/legacy replay.
+  replay_use_recorded_timing: true
+  recorded_replay_max_velocity_rad_s: 1.0
+  replay_max_acceleration_rad_s2: 10.0
+  replay_smoothing_time_s: 0.05
+  replay_max_smoothing_deviation_rad: 0.01
   minimum_segment_s: 0.05
   stationary_velocity_rad_s: 0.02
   duplicate_point_distance_rad: 0.01

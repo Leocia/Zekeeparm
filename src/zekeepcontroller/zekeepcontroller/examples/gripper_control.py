@@ -14,16 +14,13 @@ _NAMESPACE = "zekeep"
 class DemoGripperControl(Node):
     def __init__(self) -> None:
         super().__init__("gripper_control")
-        self._enabled_by_demo = False
         self._enable = self.create_client(Trigger, f"/{_NAMESPACE}/enable")
-        self._disable = self.create_client(Trigger, f"/{_NAMESPACE}/disable")
         self._open = self.create_client(GripperCommand, f"/{_NAMESPACE}/gripper/open")
         self._close = self.create_client(GripperCommand, f"/{_NAMESPACE}/gripper/close")
 
     def run(self) -> bool:
         if not self._call_trigger(self._enable, "enable"):
             return False
-        self._enabled_by_demo = True
 
         if not self._open.wait_for_service(timeout_sec=5.0):
             self.get_logger().error("gripper open service not available")
@@ -50,11 +47,6 @@ class DemoGripperControl(Node):
                 continue
             self.get_logger().info("commands: o/open, c/close, q/quit")
         return True
-
-    def cleanup(self) -> None:
-        if self._enabled_by_demo:
-            self._call_gripper(self._close, "close")
-            self._call_trigger(self._disable, "disable")
 
     def _call_trigger(self, client, label: str, timeout_sec: float = 5.0) -> bool:
         if not client.wait_for_service(timeout_sec=5.0):
@@ -102,7 +94,6 @@ def main() -> None:
         node.get_logger().error(str(exc))
         ok = False
     finally:
-        node.cleanup()
         node.destroy_node()
         rclpy.shutdown()
     raise SystemExit(0 if ok else 1)

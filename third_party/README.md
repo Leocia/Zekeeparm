@@ -55,3 +55,23 @@ grep '  third_party/graspnet-baseline/checkpoints/checkpoint-rs.tar$' docs/MODEL
 检查输出应包含 `third_party/graspnet-baseline/checkpoints/checkpoint-rs.tar: OK`；文件缺失或校验不符时该检查会失败。
 仅有本目录或下载源码不代表 GraspNet 已可用，还需要 API 安装、目标 GPU 上的扩展编译和 checkpoint。
 跳过 GraspNet 不影响 ROS/SDK 基础功能；使用 GraspNet 后端的抓取入口需补齐上述依赖。
+
+## OpenPI（π0 / π0.5 策略）
+
+`third_party/openpi/` 集成自 [IMETA-Robotics/openpi](https://github.com/IMETA-Robotics/openpi)（`imeta_robotics` 分支，提交 `c6955788e40d9881b89d5c8df99c2039cfc99ae6`），已移除 `.git` 与运行缓存，并新增 Zekeeparm 单臂 7 维数据转换、训练/RTC 配置及纯 Python SDK 推理适配。
+
+安装与使用：
+
+```bash
+bash tools/install_optional.sh openpi
+./tools/pi05-model.sh doctor
+```
+
+详细训练、AutoDL 云端配置与真机同步/RTC 异步推理步骤见 [src/zekeep_embodied/docs/pi05.md](../src/zekeep_embodied/docs/pi05.md)。
+
+## ALOHA ACT 与 HDF5 数采
+
+- `third_party/aloha_act/` 集成自 [IMETA-Robotics/aloha_act](https://github.com/IMETA-Robotics/aloha_act)（`humble` 分支，提交 `0178fbd04358ef63de479cd8f1d6461c9429aa7d`），适配 Zekeeparm 单臂 7 维任务配置、HDF5 转换与纯 Python SDK 推理。
+- `third_party/data_collection/` 集成自 [IMETA-Robotics/data_collection](https://github.com/IMETA-Robotics/data_collection)（`humble` 分支，提交 `44ecea3ecf0f1edb861ffd6c9eabf9fd0a55e837`），适配 Zekeeparm 纯 Python SDK 主从采集（`cfg/zekeep_master_slave.yaml`）、ROS 2 采集（`cfg/zekeep_ros.yaml`）、HDF5 可视化与纯 SDK 回放。
+
+安装与使用见 [src/zekeep_act/README.md](../src/zekeep_act/README.md)。

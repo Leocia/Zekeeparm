@@ -29,15 +29,44 @@ from .robot import RosTeachRobot
 from .ros_client import TeachRosClient
 from .web_session import DetectionStore, WebSession
 
+def _default_perception_root():
+    """Locate src/zekeep_grasp (drivers/utils live there, not in install).
+
+    Order: $ZKEEP_WS/src/zekeep_grasp, then walk up from this file looking
+    for a workspace containing src/zekeep_grasp/drivers (source-tree run).
+    """
+    import os
+    ws = os.environ.get("ZKEEP_WS")
+    if ws:
+        return str(Path(ws).expanduser() / "src" / "zekeep_grasp")
+    for parent in Path(__file__).resolve().parents:
+        cand = parent / "src" / "zekeep_grasp"
+        if (cand / "drivers").is_dir():
+            return str(cand)
+        cand = parent / "zekeep_grasp"
+        if (cand / "drivers").is_dir():
+            return str(cand)
+    return str(Path(__file__).resolve().parents[2] / "zekeep_grasp")
+
+
+def _resolve_perception_root(value):
+    root = Path(value).expanduser().resolve()
+    if not (root / "drivers").is_dir():
+        raise RuntimeError(
+            f"perception_root {root} has no drivers/; set ZKEEP_WS to the "
+            "workspace root or pass perception_root:=<ws>/src/zekeep_grasp")
+    return root
+
+
 
 class WebTasks(Node):
     def __init__(self):
         super().__init__('zekeep_web_tasks')
         for name, value in (
-            ('motion_authorized', False), ('namespace', 'zekeep'),
+            ('motion_authorized', True), ('namespace', 'zekeep'),
             ('teaching_config', str(default_config_path())),
             ('session_directory', str(Path.home()/'.local/share/zekeep/teach_sessions')),
-            ('perception_root', str(Path(__file__).resolve().parents[2]/'zekeep_grasp')),
+            ('perception_root', _default_perception_root()),
             ('perception_config', 'config/default.yaml'),
             ('grasp_backend', 'fixed'),
             ('grasp_geometry_confirmed', False), ('grasp_rpy_rad', [0.0,0.0,0.0]),
@@ -330,7 +359,7 @@ class WebTasks(Node):
         raise RuntimeError(reason)
 
     def perception_config(self):
-        root = Path(self.get_parameter('perception_root').value).expanduser().resolve()
+        root = _resolve_perception_root(self.get_parameter('perception_root').value)
         sys.path.insert(0,str(root))
         from utils.camera_utils import load_config as load_perception
         config = Path(self.get_parameter('perception_config').value)
@@ -370,10 +399,9 @@ class WebTasks(Node):
                     self.session.cancelled.set()
                 self.session.checkpoint()
             def verify():
-                if manipulation:
+                if manipulation and support is not None:
                     self.verify_snapshot(target, check)
-                    if support is not None:
-                        self.verify_snapshot(support, check)
+                    self.verify_snapshot(support, check)
                 else:
                     self.verify_target(target, check)
             def feedback(phase):

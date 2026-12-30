@@ -105,10 +105,14 @@ class ServoStream:
 
     def stop(self, _request, response):
         with self._lock:
-            self.hardware.stop_servo_stream()
-            self.last_command = None
-            self.node.publish_arm_status(read_hardware=False)
-        response.success, response.message = True, "servo stream stopped; holding position"
+            try:
+                self.hardware.stop_servo_stream()
+                response.success, response.message = True, "servo stream stopped; holding position"
+            except Exception as exc:
+                response.success, response.message = False, str(exc)
+            finally:
+                self.last_command = None
+                self.node.publish_arm_status(read_hardware=False)
         return response
 
     def command(self, msg: JointTrajectory):
@@ -149,15 +153,16 @@ class ServoStream:
 
     def _reject(self, exc):
         self.node.get_logger().error(f"servo command rejected; holding: {exc}")
-        self.hardware.stop_servo_stream()
-        self.last_command = None
-        self.node.publish_arm_status(read_hardware=False)
+        try:
+            self.hardware.stop_servo_stream()
+        except Exception as hold_error:
+            self.node.get_logger().error(f"servo hold unconfirmed: {hold_error}")
+        finally:
+            self.last_command = None
+            self.node.publish_arm_status(read_hardware=False)
 
     def watchdog(self):
         with self._lock:
             if (self.hardware.state_machine == "SERVO_RUNNING" and self.last_command is not None
                     and time.monotonic() - self.last_command > self.timeout):
-                self.node.get_logger().error("servo command timeout; holding arm")
-                self.hardware.stop_servo_stream()
-                self.last_command = None
-                self.node.publish_arm_status(read_hardware=False)
+                self._reject(RuntimeError("servo command timeout"))

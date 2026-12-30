@@ -12,6 +12,8 @@ import mujoco
 from .model import build_model, quaternion
 
 ARM = [f'joint{i}' for i in range(1,7)]
+GRIPPER_OPEN_WIDTH_M = 0.062
+
 READY = [0.0, 0.698131701, 0.698131701, -0.610865238, 0.0, 0.0]
 
 
@@ -59,8 +61,8 @@ class Simulation:
             self.data.qpos[self.arm_q]=READY
             self.data.ctrl[self.act]=READY
             for name in ('gripper_joint','right_joint'):
-                self.data.qpos[self.model.joint(name).qposadr[0]]=.035
-            self.data.ctrl[self.fingers]=.035
+                self.data.qpos[self.model.joint(name).qposadr[0]]=GRIPPER_OPEN_WIDTH_M / 2
+            self.data.ctrl[self.fingers]=GRIPPER_OPEN_WIDTH_M / 2
             mujoco.mj_forward(self.model,self.data)
             self.mode='physics'
             self.phase,self.result='idle',None
@@ -218,7 +220,7 @@ class Simulation:
             self.move_joints(q,.6)
 
     def gripper(self,width,contact=False):
-        if not isinstance(width,(int,float)) or not math.isfinite(width) or not 0<=width<=.07:raise ValueError('gripper width must be 0–0.07m')
+        if not isinstance(width,(int,float)) or not math.isfinite(width) or not 0<=width<=GRIPPER_OPEN_WIDTH_M:raise ValueError('gripper width must be 0–0.062m')
         with self.lock:self.data.ctrl[self.fingers]=width/2
         if contact:
             self.wait(self.contact,3)
@@ -237,7 +239,7 @@ class Simulation:
         mujoco.mju_quat2Mat(fixed,np.fromstring(quaternion('0 -1.5708 3.1415'),sep=' '))
         rotation=np.diag([1,-1,-1])@fixed.reshape(3,3)
         above=position+np.array([0,0,.12])
-        self.phase='pregrasp';self.gripper(.07);self.move_joints(self.solve(above,rotation),.4)
+        self.phase='pregrasp';self.gripper(GRIPPER_OPEN_WIDTH_M);self.move_joints(self.solve(above,rotation),.4)
         self.phase='descend';self.move_tcp(position,rotation)
         self.phase='contact';self.gripper(0,contact=True)
         with self.lock:initial_z=float(self.data.xpos[self.object,2])
@@ -246,7 +248,7 @@ class Simulation:
             if not self.contact() or self.data.xpos[self.object,2]<initial_z+.07:raise RuntimeError('object not held after lift')
         destination=position+np.array([.06,0,0])
         self.phase='carry';self.move_tcp(destination+np.array([0,0,.12]),rotation)
-        self.phase='place';self.move_tcp(destination+np.array([0,0,.005]),rotation);self.gripper(.07)
+        self.phase='place';self.move_tcp(destination+np.array([0,0,.005]),rotation);self.gripper(GRIPPER_OPEN_WIDTH_M)
         self.phase='retreat';self.move_tcp(destination+np.array([0,0,.12]),rotation)
         time.sleep(.25);self.check()
         with self.lock:
@@ -268,7 +270,7 @@ class Simulation:
             limits=np.array([self.model.joint(n).range for n in ARM])
             width=body['width_m']
             if q.shape!=(6,) or not np.isfinite(q).all() or np.any(q<limits[:,0]) or np.any(q>limits[:,1]):raise ValueError('mirror joint bounds')
-            if not isinstance(width,(int,float)) or not math.isfinite(width) or not 0<=width<=.07:raise ValueError('mirror gripper bounds')
+            if not isinstance(width,(int,float)) or not math.isfinite(width) or not 0<=width<=GRIPPER_OPEN_WIDTH_M:raise ValueError('mirror gripper bounds')
             with self.lock:
                 if self.busy:raise RuntimeError('simulation busy')
                 self.mode='mirror';self.last_mirror=time.monotonic();self.data.qpos[self.arm_q]=q;self.data.ctrl[self.act]=q;self.data.qvel[:]=0

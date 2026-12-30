@@ -9,7 +9,7 @@ ROS hardware controller to:
 - record discrete joint-space teaching points;
 - record a continuously sampled joint-space path;
 - replay discrete points at a uniform low speed, settling at every point;
-- replay a continuous path smoothly after low-speed retiming; and
+- replay a continuous path with recorded timing and bounded smooth interpolation; and
 - perform one safe exit sequence: hold, safe-home, disable, then exit.
 
 The tool is for attended development use. It has no safety-rated enabling device
@@ -84,8 +84,8 @@ device.
 - Sampling consumes new `/zekeep/joint_states` sequence numbers at 20 Hz.
 - Each sample stores six mapped joint positions and elapsed capture time.
 - Samples with non-finite values or stale feedback are rejected.
-- Adjacent samples with negligible joint displacement are removed before replay.
-- Original timestamps are retained as metadata but do not control replay speed.
+- Legacy distance-based replay removes adjacent samples with negligible joint displacement.
+- Original timestamps control continuous replay timing by default; stationary samples retain pauses. Legacy distance-based retiming remains selectable.
 
 ### Session file
 
@@ -121,17 +121,14 @@ positions.
 ### Continuous replay
 
 - Stop gravity compensation and verify stationary feedback before moving.
-- First move slowly from the current position to the first recorded path sample
-  and settle.
-- Retiming uses joint displacement and a configured `0.10 rad/s` maximum speed,
-  with a minimum segment duration of `0.05 s`.
-- A single `FollowJointTrajectory` goal carries the retimed path.
-- Interior waypoint velocities are derived from neighboring retimed samples and
-  clamped to the configured maximum; endpoint velocities are zero.
-- The controller performs cubic Hermite interpolation and must settle at the
-  final sample.
-
-No original hand-guiding speed or pauses are reproduced.
+- First approach the recorded start slowly (`replay_max_velocity_rad_s: 0.15`) and settle.
+- Default `replay_use_recorded_timing: true` keeps every sample, normalizes the first captured timestamp to zero, and retains pauses and relative timing.
+- Offline time-windowed averaging (Gaussian sigma `0.05 s`, truncated at three sigma) smooths recorded samples. A common blend bounds sample adjustment to `0.01 rad`, with exact endpoints and joint-range preservation. Stop/turn edges may be rounded; long pause interiors remain stationary.
+- Shape-preserving weighted harmonic tangents give C1 cubic Hermite interpolation. Tangents are zero at pauses, reversals and path endpoints, preventing joint-position overshoot between adjacent samples.
+- Analytic extrema bound joint speed to `recorded_replay_max_velocity_rad_s: 1.0` and acceleration to `replay_max_acceleration_rad_s2: 10.0`; minimum segment duration is `0.05 s`.
+- If any limit would be exceeded, all timestamps are stretched by one common factor and velocities reduced by that factor. The path never runs faster than the recording. Acceleration is bounded but need not be continuous at knots; sample noise is reduced but not guaranteed to be eliminated. The acceleration setting requires supervised hardware tracking validation and is not a manufacturer rating.
+- One `FollowJointTrajectory` goal carries this same Hermite path, and final settle/cancellation checks remain mandatory.
+- Set `replay_use_recorded_timing: false` for legacy distance-based simplification and low-speed retiming. Original timing is then intentionally discarded.
 
 ## Safe Exit
 
@@ -244,7 +241,7 @@ def segment_duration_s(
   path without hardware.
 - Discrete replay sends points sequentially and does not send point N+1 until
   point N reports settled success.
-- Continuous replay produces monotonic low-speed trajectory timestamps, bounded
+- Continuous replay produces monotonic recorded-timing trajectory timestamps, bounded
   waypoint velocities, and zero endpoint velocities.
 - Gravity compensation and replay are mutually exclusive.
 - `Q` and `Ctrl-C` use the same safe-exit sequence.

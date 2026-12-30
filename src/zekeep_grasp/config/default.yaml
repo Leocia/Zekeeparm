@@ -1,6 +1,6 @@
 camera:
   type: orbbec_gemini2
-  serial: ""
+  serial: ""  # Optional record of the discovered camera serial.
   color_width: 1280
   color_height: 800
   fps: 30
@@ -36,6 +36,7 @@ yolo:
     - "red block"
     - "blue block"
     - "green block"
+    - "yellow block"
     - "purple block"
     - "gray block"
     - "block"
@@ -57,11 +58,11 @@ robot:
   ros_timeout_s: 8.0
   joint_state_max_age_s: 0.5
   rgbd_joint_sync_tolerance_s: 0.50
-  gripper_max_width_m: 0.06517241379310346
+  gripper_max_width_m: 0.062  # measured at 1.30 rad
   joint_mapping:
     joint1: {direction: -1, gear_ratio: 1.0, encoder_zero: 0.0, model_zero: 0.0, lower: -2.58, upper: 2.58}
     joint2: {direction: -1, gear_ratio: 1.0, encoder_zero: 0.0, model_zero: 0.0, lower: 0.0, upper: 3.70}
-    joint3: {direction: -1, gear_ratio: 1.0, encoder_zero: 0.0, model_zero: 0.0, lower: -0.01, upper: 3.70}
+    joint3: {direction: -1, gear_ratio: 1.0, encoder_zero: 0.0, model_zero: 0.0, lower: 0.00, upper: 3.70}
     joint4: {direction: -1, gear_ratio: 1.0, encoder_zero: 0.0, model_zero: 0.0, lower: -1.57, upper: 1.57}
     joint5: {direction: -1, gear_ratio: 1.0, encoder_zero: 0.0, model_zero: 0.0, lower: -1.57, upper: 1.57}
     joint6: {direction: -1, gear_ratio: 1.0, encoder_zero: 0.0, model_zero: 0.0, lower: -1.57, upper: 1.57}
@@ -103,13 +104,17 @@ official_sdk:
   arm_control_mode: posvel
   mit_kp: [200, 200, 200, 54, 54, 54]
   mit_kd: [8, 8, 8, 2, 2, 2]
-  gravity_tau_scale: [1.0, 1.10, 1.0, 1.0, 1.0, 1.0]
-  gravity_tau_scale_positive: [1.0, 1.10, 1.10, 1.0, 1.0, 1.0]
+  gravity_tau_scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  gravity_tau_scale_positive: [1.0, 1.0, 1.2, 1.0, 1.0, 1.0]
   socket_path: /tmp/zekeep_sdk.sock
   request_timeout_s: 30.0
   tcp_frame: official_tcp
+  min_tcp_z_m: 0.008
   urdf: config/sixaxis.urdf
-  ready_joints: [0.0, 0.698132, 0.698132, -0.610865, 0.0, 0.0]
+  # Ready pose single source of truth. MoveIt SRDF ready_pose, hardware
+  # follow ready_pose and robot.ready_pose must match this; checked by
+  # scripts/test_ready_pose_consistency.py. No hardcoded fallback in code.
+  ready_joints: [0.0, 0.698131701, 0.698131701, -0.610865238, 0.0, 0.0]
   workspace:
     x: [0.10, 0.55]
     y: [-0.35, 0.35]
@@ -119,16 +124,26 @@ official_sdk:
   transit_duration_s: 1.67
 
 place:
-  enabled: false
+  # Default ON: verified on the real machine 2026-12-22 (red/blue/green
+  # placement points, y/n confirmation, unmapped-class block all passed).
+  # On a new installation, first check supervised with an empty gripper
+  # that every named_joint_targets_rad target is the intended,
+  # collision-free placement pose (re-teach any target that is not), and
+  # that class_targets maps every class you will grasp; an unmapped
+  # class stops before motion instead of using a default point. Each
+  # grasp still asks for a terminal y/n confirmation showing class +
+  # placement point.
+  enabled: true
   mode: fixed_joint
-  # Retained reference targets; verify this installation before enabling placement.
-  joint_target_rad: [-1.3040743, 1.6420612, 1.3582439, -1.2678337, 0.0356684, -0.0741968]
+  # Original fixed point, used only by classes explicitly mapped to default_place.
+  joint_target_rad: &default_place [-1.3040743, 1.6420612, 1.3582439, -1.2678337, 0.0356684, -0.0741968]
   pre_grasp_wait_s: 1.0
   post_grasp_wait_s: 1.0
   post_grasp_lift_m: 0.10
   pre_release_wait_s: 1.0
   post_release_wait_s: 1.0
   named_joint_targets_rad:
+    default_place: *default_place
     red_place:   [0.9042873382568359, 1.4967193603515625, 0.8607997894287109, -0.2733268737792969, -0.2607383728027344, -0.10509681701660156]
     blue_place:  [0.7135496139526367, 1.7694740295410156, 1.2647819519042969, -0.3179597854614258, -0.08258914947509766, 0.09708595275878906]
     green_place: [0.5384531021118164, 2.2215232849121094, 1.835087776184082, -0.3858623504638672, -0.07495975494384766, 0.10433387756347656]
@@ -136,6 +151,7 @@ place:
     red block: red_place
     blue block: blue_place
     green block: green_place
+    purple block: default_place
   joint_duration_s: 2.67
   return_ready_after_release: true
   return_duration_s: 2.67

@@ -41,7 +41,7 @@ DEFAULT_JOINT_RANGES_DEG: tuple[tuple[float, float], ...] = tuple(
         (-1.57, 1.57),
         (-1.57, 1.57),
         (-1.57, 1.57),
-        (-1.50, 0.0),
+        (-1.30, 0.0),
     )
 )
 
@@ -76,6 +76,7 @@ class ZhonglingLeaderConfig(TeleoperatorConfig):
     use_background_read: bool = False
     background_read_interval_s: float = 0.0
     start_from_zero: bool = True
+    smoothing_time_constant_s: float = 0.0
     max_step_deg: float | None = 5.0
     max_velocity_deg_s: float | None = None
     max_consecutive_read_failures: int = 5
@@ -140,6 +141,8 @@ class ZhonglingLeaderConfig(TeleoperatorConfig):
             or self.background_read_interval_s < 0
         ):
             raise ValueError("serial_timeout_s must be positive and wait values cannot be negative")
+        if not math.isfinite(self.smoothing_time_constant_s) or self.smoothing_time_constant_s < 0:
+            raise ValueError("smoothing_time_constant_s must be finite and nonnegative")
         if self.max_step_deg is not None and self.max_step_deg <= 0:
             raise ValueError("max_step_deg must be positive or None")
         if self.max_velocity_deg_s is not None and self.max_velocity_deg_s <= 0:

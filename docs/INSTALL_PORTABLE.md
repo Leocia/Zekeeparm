@@ -4,12 +4,31 @@
 安装需要网络；本包不附环境、权重、训练数据、密钥或编译产物。准备完成并缓存模型后，
 本机网页、ROS 演示和本地视觉可以离线运行；远程 LLM 仍依赖用户配置的网络服务。
 
+## 标准双环境安装
+
+`zekeeparm` 供 ROS、SDK、网页和视觉共用。OpenPI 安装组供 HDF5 数采、ACT 和 π0 / π0.5 共用，由 Conda `openpi` 提供基础工具，由 `uv` 管理项目内的 Python 依赖。
+
+完成下方系统准备后，在项目根目录运行：
+
+```bash
+bash setup.sh all
+```
+
+此命令依次执行 `vision`、`ros`、`openpi`。单独运行 `bash setup.sh ros` 默认使用项目下的 `.venv-ros`。如需单独重跑 ROS 并复用视觉环境，先执行：
+
+```bash
+source tools/environment.sh
+export ZKEEP_ROS_VENV="$(dirname "$(dirname "$ZKEEP_VISION_PYTHON")")"
+bash setup.sh ros
+```
+
+如已有独立 `.venv-ros`，新终端中也要指定共享环境。ACT 优先使用项目内的 OpenPI 解释器。使用独立 `act` 环境时可通过 `ACT_PYTHON` 指定解释器。
+
+夹爪安装自检核对 SDK、ROS、视觉以及 URDF/MoveIt 的开口映射。交付标定为电机 1.30 rad 对应总开口 62 mm、单指 31 mm。
+
 ## 按实际功能组合模块
 
-本说明以 `Zekeeparm_ws` 的现有实现为功能依据，不要求一次安装所有模块。
-原 `src/rebot_grasp` 在交付包中为 `src/zekeep_grasp`；原 `src/zekeep_vlm` 为 `src/zekeep_llm`；
-SDK 由 `third_party/reBotArm_control_py` 整理到 `zekeeparm_SDK`。功能启动入口仍见各模块 README。
-原工作区的 `kinematics.yaml` 使用 KDL，交付包沿用 KDL，无需额外编译 `trac_ik/`。
+ROS 运动规划使用 KDL，功能入口见各模块 README。
 不复制原电脑的 Conda 环境、build/install/log、CUDA `.so`、node_modules、设备身份或密钥。
 
 | 场景 | 必需模块 | 另外需要准备 |
@@ -20,21 +39,21 @@ SDK 由 `third_party/reBotArm_control_py` 整理到 `zekeeparm_SDK`。功能启�
 | 网页相机抓取、分拣、堆叠，或 LLM 调用这些任务 | `ros` + `vision` + GraspNet | 当前原抓取流程使用 `yolo-graspnet`，不能只装 YOLOE；还需模型、相机、标定、任务点位 |
 | 视觉跟随 | `ros` + `vision` | 相机与该功能的配置，不因安装 ROS 包而自动安装视觉环境 |
 | 独立主从遥操作、舵机网页工具 | `teleop` | 主从串口、设备 ID、主臂零位；不要求 `ros`、`vision`、`collect` |
-| 手柄采集或主臂经 ROS 示教采集 | `ros` + `vision` + `collect` | 双相机、现场范围、任务和安装标识；`collect` 自带主臂 Python 插件，不要求另建 `lerobot` 环境 |
-| ACT / π0.5 离线导出、训练、模型服务 | `models` | 自备 LeRobot v3 数据、模型权重；GPU 运行另需驱动 |
-| ACT / π0.5 真机策略执行 | `models` + `ros` + `vision` + `collect` | 匹配的模型、双相机、坐标/设备配置、现场授权；无需同时运行独立遥操作 |
-| ROS MuJoCo 后端 | `ros` + `sim` | 离屏相机需要可用 EGL；与独立网页仿真分别安装 |
-| 浏览器内独立 MuJoCo 仿真 | `web-sim` | 系统 Python venv、Node.js 22+/npm；不要求 ROS、Conda、CUDA Toolkit 或真机 |
+| 手柄采集或主臂经 ROS 示教采集 | `ros` + `vision` + `openpi` | 双相机、现场范围、任务和安装标识。也可单独使用 `collect` 安装组提供数采依赖 |
+| ACT / π0.5 离线导出、训练、模型服务 | `openpi`；仅需 ACT 时可用 `models` | 自备相应数据、模型权重；GPU 运行另需驱动 |
+| ACT / π0.5 纯 SDK 真机策略执行 | `openpi`，Orbbec 另需 `vision` | 匹配的模型、双相机、坐标与设备配置及现场授权 |
+| ROS MuJoCo 后端 | `ros` + `sim` | 离屏相机需要可用 EGL |
+| 独立网页仿真 | `web-sim` | 系统 Python venv、Node.js 22+ 与 npm |
 
 `apps/` 为独立应用包，保留其自身安装说明，不纳入本安装流程或 GitHub 源码发布。
 
 ## 公共准备：只准备所选模块需要的工具
 
-1. 在项目根目录执行 `python3 -B tools/check_delivery.py`。桌面原始交付包另执行 `sha256sum -c MANIFEST.sha256`；GitHub 不含该快照清单。
-2. 安装 `ros`、`vision`、`teleop`、`collect`、`models` 时，先按 [README](../README.md#首次安装)手动安装或复用 Miniforge/Miniconda。
-3. 在 `tools/environment.sh` 配置 `ZKEEP_MINIFORGE_DIR`。默认 `~/miniforge3`，已有安装可用 `conda info --base` 查路径。
+1. 在项目根目录执行 `python3 -B tools/check_delivery.py`。首次安装前执行 `sha256sum --quiet -c MANIFEST.sha256` 核对源码。
+2. 安装 `ros`、`vision`、`openpi`、`teleop`、`collect`、`models` 时，先手动安装或复用 Miniforge/Miniconda（并参考 [README](../README.md#快速开始)）。
+3. 在 `tools/environment.sh` 配置 `ZKEEP_MINIFORGE_DIR`。默认探测常用 Conda 安装目录，已有安装可用 `conda info --base` 查路径。
 4. 在新终端运行安装，不同时加载其他 ROS 工作区。安装入口不执行 `conda init`，不修改全局 Conda 源。
-5. 只有使用 GPU 推理/训练时才需 NVIDIA 驱动；GraspNet 扩展编译额外需要 CUDA Toolkit 12.8.1 和 GCC/G++ 11，详见 [GPU_SETUP.md](GPU_SETUP.md)。纯 ROS、遥操作、网页仿真无需先装 Toolkit。
+5. 只有使用 GPU 推理/训练时才需 NVIDIA 驱动；GraspNet 扩展编译额外需要 CUDA Toolkit 12.8.1 和 GCC/G++ 11，详见 [GPU_SETUP.md](GPU_SETUP.md)。纯 ROS、遥操作无需先装 Toolkit。
 
 环境根目录由上述公共配置统一读取，已导出的同名变量优先。改变 Conda 根目录后打开新终端；
 当前终端切换时先 `unset ZKEEP_MINIFORGE_DIR ZKEEP_VISION_PYTHON EMBODIED_PYTHON`，再运行入口。
@@ -46,16 +65,16 @@ SDK 由 `third_party/reBotArm_control_py` 整理到 `zekeeparm_SDK`。功能启�
 
 | 模块 | 安装位置 | Python / 关键依赖 | 依赖清单 |
 | --- | --- | --- | --- |
-| `ros` | 项目 `.venv-ros`（Conda 管理，保留旧目录名） | Python 3.10、NumPy 1.26.4、Pinocchio 3.9.0、MotorBridge 0.5.1 | `tools/environment-ros.yml`、`tools/requirements-ros-sdk.txt` |
-| `vision` | Conda `envs/rebotarm` | Python 3.10、NumPy 1.26.4、Pinocchio 3.9.0、MotorBridge 0.5.1、torch 2.7.1+cu128、Ultralytics 8.4.35 | `src/zekeep_grasp/environment.yml`、`tools/requirements-vision.txt`、`tools/constraints-vision.txt` |
-| `teleop` | Conda `envs/lerobot` | Python 3.12、LeRobot 0.4.4、MotorBridge 0.4.9 | `src/zekeep_teleop/pyproject.toml` |
-| `collect` | Conda `envs/embodied` | Python 3.10、NumPy 2.2.6、torch 2.6.0、MotorBridge 0.4.9 | `src/zekeep_embodied/requirements-embodied.txt` 与本地主臂/数采包 |
-| `models` | Conda `envs/act` | Python 3.10、LeRobot 0.4.4、NumPy 2.2.6、torch 2.7.1/cu128 | `src/zekeep_embodied/requirements-models.txt` 与本地数采/ACT 包 |
+| `ros` | 标准部署共用 `zekeeparm`，独立部署可用 `.venv-ros` | Python 3.10、NumPy 1.26.4、Pinocchio 3.9.0、MotorBridge 0.6.1 | `tools/environment-ros.yml`、`tools/requirements-ros-sdk.txt` |
+| `vision` | Conda `envs/zekeeparm` | Python 3.10、NumPy 1.26.4、Pinocchio 3.9.0、MotorBridge 0.6.1、torch 2.7.1+cu128、Ultralytics 8.4.35 | `src/zekeep_grasp/environment.yml`、`tools/requirements-vision.txt`、`tools/constraints-vision.txt` |
+| `teleop` | Conda `envs/lerobot` | Python 3.12、LeRobot 0.4.4、MotorBridge 0.6.1 | `src/zekeep_teleop/pyproject.toml` |
+| `collect` | Conda `envs/embodied` | Python 3.10、h5py、OmegaConf、MotorBridge 0.6.1、zekeeparm_SDK | `src/zekeep_embodied/requirements-embodied.txt` 与 `third_party/data_collection` |
+| `models` | Conda `envs/act` | Python 3.10、PyTorch 2.7.1/cu128、DETR-VAE、h5py、zekeeparm_SDK | `third_party/aloha_act` 与本地 SDK |
+| `openpi` | Conda `envs/openpi` + 项目 `third_party/openpi/.venv` | Python 3.11、JAX、PyTorch 2.7.1+cu128、torchvision 0.22.1+cu128、ACT、HDF5 数采、LeRobot、zekeeparm_SDK | `third_party/openpi/pyproject.toml` 与本地 SDK |
 | `sim` | 加入已有 ROS 环境 | MuJoCo 3.10.0 | `tools/install_optional.sh sim` |
-| `web-sim` | `web_mujoco/.venv` 和该目录的 `node_modules` | 系统 Python、Node.js 22+、浏览器 MuJoCo WASM 3.12.0 | `web_mujoco/requirements.txt`、`web_mujoco/package-lock.json` |
 
-ROS/视觉先装 Conda 的 Pinocchio 原生库，再装 pip 清单，最后以 editable 方式关联同一 SDK 源码。
-不使用 `sudo pip`。不要把 SDK 的 MotorBridge 0.5.1 覆盖到遥操作/数采环境，也不要将 SDK 的 NumPy 1.x 约束套给模型环境。
+ROS/视觉先装 Conda 的 Pinocchio 原生库，再装 pip 清单，最后以 editable 方式安装 SDK 的 motion 依赖组。
+不使用 `sudo pip`。MotorBridge 0.6.1 按各环境的依赖清单独立安装；不要将 SDK 的 NumPy 1.x 约束套给模型环境。
 旧 Python venv 类型的 `.venv-ros` 须先按 [SDK 迁移说明](SDK_INSTALL.md#旧包环境迁移)备份，脚本不会覆盖。
 已有同名 Conda 环境会被模块安装更新；不要指向其他项目共享且不能变更的环境。
 
@@ -68,9 +87,9 @@ bash setup.sh ros
 此入口安装系统 ROS 2 Humble Desktop、MoveIt、rosbridge、joy、ros2_control/controllers、xacro、
 robot_state_publisher、接口生成工具、tf_transformations、Node.js、colcon 和所需 Python 系统包。
 ROS apt 源引导包固定为 1.3.0；依赖由 apt 清单安装，不执行 rosdep init/update/install。
-创建或更新 `.venv-ros`，安装 SDK 依赖和 SDK，再构建以下八个 ROS 包：
+创建或更新 `ZKEEP_ROS_VENV` 指定的 Conda 环境，安装 SDK 依赖和 SDK，再构建以下七个 ROS 包：
 `zekeep_msgs`、`zekeepcontroller`、`zekeep_bringup`、`zekeep_moveit_config`、`zekeep_teach`、
-`zekeep_joystick`、`zekeep_shadow`、`zekeep_llm`。
+`zekeep_shadow`、`zekeep_llm`。
 
 网页服务器只使用 Node.js 内置模块，不需要在 `src/zekeep_bringup/web` 中运行 npm install。
 `zekeep_shadow` 包编译完成不代表已安装相机环境；视觉跟随仍需 `vision`。
@@ -82,8 +101,8 @@ LLM 使用用户自己的 `ZKEEP_LLM_API_KEY` 和服务配置，不随包提供�
 ```bash
 bash tools/env.sh ros python -B tools/check_sdk.py
 bash tools/env.sh ros ros2 launch zekeep_moveit_config demo.launch.py
-# 只启动网页及只读 AI 后端，不启动驱动或相机。
-bash tools/env.sh ros ros2 launch zekeep_bringup web.launch.py
+# 仅启动本机 3D 静态网页。
+node src/zekeep_bringup/web/server.js
 ```
 
 网页地址 `http://127.0.0.1:3001`。真机启动与现场配置见 [驱动](../src/zekeepcontroller/README.md)、
@@ -99,10 +118,10 @@ bash setup.sh vision
 # ZKEEP_DOWNLOAD_MODELS=0 bash setup.sh vision
 ```
 
-此入口独立创建/更新 `rebotarm`，不安装 ROS 或 `lerobot`。
+此入口默认独立创建或更新 `zekeeparm`，不安装 ROS 或 `lerobot`。
 依次安装固定 cu128 PyTorch wheel、相机/Open3D/MotorBridge 等依赖、固定提交的 CLIP、SDK、Ultralytics，
 最后重装 contrib OpenCV 并验证 ChArUco。现有视觉依赖清单也保留 FunASR、ModelScope 和 soundfile；
-安装这些库不表示提供了语音控制入口，当前终端 LLM 只接受文本。
+桌面 LLM 可配置语音输入，终端入口接收文本。
 系统侧安装图形/USB 运行库和 GCC/G++ 11；通过 SDK 附带安装器配置 Orbbec udev 规则。
 
 默认下载和 SHA-256 校验：`src/zekeep_grasp/models/yoloe-26l-seg.pt`、根目录 `mobileclip2_b.ts`，
@@ -118,7 +137,7 @@ bash tools/env.sh vision python -B tools/check_vision_model.py
 bash tools/env.sh vision python -m pip check
 ```
 
-仅 YOLOE 检测通过不能证明抓取后端齐全。相机序列号、内参和手眼另按 [新设备步骤](../README.md#新设备配置与标定)准备。
+仅 YOLOE 检测通过不能证明抓取后端齐全。相机内参和手眼另按 [新设备初始化](#新设备初始化) 准备。
 相机预览会打开相机，属于人工设备验收，不列入安装基准检查。
 
 ## 3. GraspNet：按需独立准备
@@ -151,36 +170,29 @@ bash tools/env.sh teleop python -c 'from lerobot_teleoperator_zhongling import Z
 
 选装入口不执行 sudo；独立安装时先准备该模块的系统依赖。
 
-- `collect`、`models`：`sudo apt-get install -y git ffmpeg build-essential`；部分依赖需联网下载。
-- `web-sim`：`sudo apt-get install -y python3-venv python3-pip`，另在当前终端安装并选择 Node.js 22+/npm。
-  执行 `node --version`、`npm --version` 确认可用；Ubuntu 22.04 自带 Node.js 可能版本过旧。
+- `openpi`、`collect`、`models`：`sudo apt-get install -y git ffmpeg build-essential`；部分依赖需联网下载。
 - `sim`：先完成 `bash setup.sh ros`；需要离屏渲染时由目标机准备可用 EGL。
 
-按需选择下面的单条命令；它们互不代表已安装其他模块：
+标准双环境部署选择 `openpi`。只需要独立数采或 ACT 时，可按需选择对应入口。
 
 ```bash
-bash tools/install_optional.sh collect  # 数采；实际采集还需 ros + vision
-bash tools/install_optional.sh models   # ACT/π0.5；离线训练可独立安装
+bash tools/install_optional.sh openpi   # HDF5 数采、ACT、π0 / π0.5
+bash tools/install_optional.sh collect  # 仅安装独立 HDF5 数采环境
+bash tools/install_optional.sh models   # 仅安装独立 ACT 环境
 bash tools/install_optional.sh sim      # 依赖已安装的 ros
-bash tools/install_optional.sh web-sim  # 独立网页仿真，无 ROS/Conda 前置
 ```
 
-`collect` 同时 editable 安装本地主臂插件和数采包，支持源工作区的主臂采集功能；
-不要求另外安装整个 `teleop` 环境。相机进程使用 `rebotarm`，ROS 采集/执行端保留 ROS 环境。
-`models` 使用 `act` 环境，安装 ACT/π0.5 共用模型依赖，不自动下载用户权重或数据。
-ROS MuJoCo 安装 Python `mujoco==3.10.0` 并构建 `zekeep_sim`；
-独立网页仿真创建系统 Python venv、`npm ci`、导出模型并执行 `npm run build`。
+HDF5 数采与独立 LeRobot 遥操作有各自入口。腕部 Orbbec 进程与 ROS 采集入口使用 `zekeeparm`，纯 SDK 数采使用 OpenPI。
+`models` 创建独立的 `act` 环境。`openpi` 安装组已包含 ACT 和 HDF5 数采依赖。权重和数据按各模块说明准备。
+ROS MuJoCo 安装 Python `mujoco==3.10.0` 并构建 `zekeep_sim`。
 
 详细的无设备检查、模型下载、许可与运行命令见 [选装模块说明](OPTIONAL_MODULES.md)。
 
-## 最小基准检查
-
-当前任务只运行源码交付和安装入口的基础检查，不做全量回归、训练或硬件测试。
-这里的“基准检查”检查安装入口与包结构，不是 GPU 吞吐量或运动性能测量。
+## 安装前检查源码
 
 ```bash
 python3 -B tools/check_delivery.py
-# 仅原始桌面交付包有此清单；安装或修改后不再适用。
+# 此清单用于安装或修改前的源码核对。
 if [[ -f MANIFEST.sha256 ]]; then sha256sum -c MANIFEST.sha256; fi
 ```
 
@@ -191,15 +203,14 @@ if [[ -f MANIFEST.sha256 ]]; then sha256sum -c MANIFEST.sha256; fi
 
 ## 重跑、日志与权限
 
-`setup.sh` 不带参数只显示说明，必须显式选择 `ros`、`vision` 或 `teleop`，不接受多个模块参数。
+`setup.sh` 不带参数只显示说明，使用 `all` 安装标准双环境，或单独选择 `ros`、`vision`、`teleop`。
 `bash tools/env.sh base bash setup.sh ros` 与 `bash setup.sh ros` 选择同一模块；`base` 只是干净环境配置。
-安装日志为 `log/setup-<模块>-<时间>.log`。失败时先查看日志，修复网络或依赖原因后只重跑失败模块。
+视觉和 ROS 安装日志保存在 `log/setup-<模块>-<时间>.log`。失败时先查看日志，修复网络或依赖原因后只重跑失败模块。
 选装失败直接显示终端错误；不会生成同名 setup 日志。已有 Conda 环境按清单更新，不自动清理环境或用户数据。
 
 `setup.sh` 会用 sudo 安装系统包、把当前用户加入 dialout；`vision` 另安装 Orbbec USB 规则。
 重新登录使串口组权限生效，相机按安装提示拔插。安装不会连接机械臂、使能电机或验证实际运动。
-ROS、独立 SDK、遥操作不得同时占用同一机械臂串口。保持交付包现场授权默认关闭；
-填写设备标识和安装成功均不代表已完成新现场标定。
+ROS、独立 SDK、遥操作不得同时占用同一机械臂串口。现场先完成设备标定。运行真机入口前须核对启动参数和授权范围，见 [驱动配置](../src/zekeepcontroller/README.md)。
 
 ## Qt 插件冲突与相机取帧超时
 
@@ -221,10 +232,12 @@ bash tools/env.sh vision python src/zekeep_grasp/scripts/camera_preview.py
 
 ## 新设备初始化
 
-按根目录 [README](../README.md#新设备配置与标定)填写设备身份、读取新相机内参并核验安装。
-`camera.serial`、设备 ID、安装标识均为空模板；确认工具不能代替新安装的实际标定。
-手眼、颜色文件来自原设备，按交付要求保留。旧设备内参、身份快照和个人数据不随新包分发。
-运动前核验 `zekeep_hardware.yaml` 的零位、方向、控制增益和现场几何，再显式打开所需授权。
-保持启动不自动使能，不绕过序列号、内参、反馈新鲜度或设备占用检查。
+按 [视觉模块配置与标定](../src/zekeep_grasp/README.md#当前配置与标定) 填写设备身份、核验运行时相机内参与手眼安装。
+按设备填写 SDK 和 ROS 的 `channel`，以及遥操作的两个 `port`、数采的全局相机 `device` 和安装标识。
+`camera.serial` 可记录自动识别的序列号。按视觉模块说明采集本机内参并重新做手眼标定。
+Orbbec 内参采集入口为 `bash tools/env.sh vision python src/zekeep_grasp/scripts/save_orbbec_intrinsics.py`。
+颜色模板基于旧环境采样，需用现场图像重新核对。
+运动前核验 `zekeep_hardware.yaml` 的零位、方向、控制增益和现场几何。真机一键入口和 `driver.launch.py` 默认授予运动与重力补偿监督试验权限。
+保持启动不自动使能。使用前检查内参、反馈新鲜度和设备占用。
 
 选装数采、ACT、π0.5 和仿真见 [OPTIONAL_MODULES.md](OPTIONAL_MODULES.md)。

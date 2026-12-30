@@ -5,14 +5,15 @@ workspace_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 module="${1:-help}"
 case "$module" in
   help|-h|--help)
-    printf '%s\n' '用法：bash setup.sh ros|vision|teleop' \
-      '  ros     ROS 2 Humble、SDK、MoveIt、网页、示教、手柄和终端 LLM' \
+    printf '%s\n' '用法：bash setup.sh all|ros|vision|teleop' \
+      '  all     双环境标准安装，依次安装 vision、ros、openpi' \
+      '  ros     ROS 2 Humble、SDK、MoveIt、网页、示教和终端 LLM' \
       '  vision  独立相机/视觉环境、SDK、YOLOE 与 MobileCLIP 模型' \
       '  teleop  独立 LeRobot 主从遥操作与舵机工具' \
-      '每次只安装一个模块；不带参数仅显示说明。完整依赖与验证见 docs/INSTALL_PORTABLE.md。' \
+      '不带参数仅显示说明。完整依赖与验证见 docs/INSTALL_PORTABLE.md。' \
       '数采/ACT/π0.5/仿真：bash tools/install_optional.sh --help；GraspNet：third_party/README.md。'
     exit 0 ;;
-  ros|vision|teleop) ;;
+  all|ros|vision|teleop) ;;
   *) printf '未知安装模块：%s；运行 bash setup.sh --help 查看用法。\n' "$module" >&2; exit 2 ;;
 esac
 [[ $# -eq 1 ]] || { printf '每次只接受一个安装模块。\n' >&2; exit 2; }
@@ -21,13 +22,19 @@ miniforge_dir="$ZKEEP_MINIFORGE_DIR"
 vision_env_dir="$(dirname -- "$(dirname -- "$ZKEEP_VISION_PYTHON")")"
 teleop_env_dir="$miniforge_dir/envs/lerobot"
 ros_venv_dir="${ZKEEP_ROS_VENV:-$workspace_dir/.venv-ros}"
+if [[ "$module" == all ]]; then
+  export ZKEEP_ROS_VENV="$vision_env_dir"
+  bash "$workspace_dir/setup.sh" vision
+  bash "$workspace_dir/setup.sh" ros
+  bash "$workspace_dir/tools/install_optional.sh" openpi
+  exit 0
+fi
 ros_packages=(
   zekeep_msgs
   zekeepcontroller
   zekeep_bringup
   zekeep_moveit_config
   zekeep_teach
-  zekeep_joystick
   zekeep_shadow
   zekeep_llm
 )
@@ -99,7 +106,7 @@ case "$module" in
       ros-humble-joy ros-humble-ros2-control ros-humble-ros2-controllers \
       ros-humble-xacro ros-humble-robot-state-publisher ros-humble-rosidl-default-generators \
       ros-humble-tf-transformations python3-colcon-common-extensions \
-      python3-rosdep python3-numpy python3-opencv python3-yaml nodejs git-lfs
+      python3-rosdep python3-numpy python3-opencv python3-yaml python3-psutil nodejs git-lfs
     # Dependencies come from apt above; no rosdep network/cache prerequisite.
     step "创建 ROS Python 环境并构建工作区"
     if [[ -f "$ros_venv_dir/conda-meta/history" ]]; then
@@ -113,7 +120,7 @@ case "$module" in
     export PYTHONNOUSERSITE=1
     python -m pip install --upgrade pip
     python -m pip install -r "$workspace_dir/tools/requirements-ros-sdk.txt"
-    python -m pip install --no-deps -e "$workspace_dir/zekeeparm_SDK"
+    python -m pip install -e "$workspace_dir/zekeeparm_SDK[motion]"
     cd "$workspace_dir"
     ros_build_dir="$workspace_dir/build"
     python -m colcon --log-base "$workspace_dir/log" build \
@@ -125,7 +132,9 @@ case "$module" in
     step "验证 ROS/SDK（不连接设备）"
     python -m pip check
     python -B "$workspace_dir/tools/check_sdk.py"
-    python -c 'import rclpy, tf_transformations; from zekeep_msgs.srv import WebTeachCommand'
+    python -c 'import rclpy, tf_transformations, psutil; from zekeep_msgs.srv import WebTeachCommand'
+    # Keep ROS and the shared Python 3.10 packages out of Conda's own Python.
+    unset PYTHONPATH LD_LIBRARY_PATH
     conda deactivate
     unset VIRTUAL_ENV
 
@@ -151,7 +160,7 @@ case "$module" in
     "$conda_exe" run --no-capture-output -p "$vision_env_dir" python -m pip install \
       -c "$workspace_dir/tools/constraints-vision.txt" \
       ftfy regex tqdm pynput "git+https://github.com/ultralytics/CLIP.git@c4b6ea0932a2c0f39a0fa528af5ec4982ff15cab"
-    "$conda_exe" run --no-capture-output -p "$vision_env_dir" python -m pip install --no-deps -e "$workspace_dir/zekeeparm_SDK"
+    "$conda_exe" run --no-capture-output -p "$vision_env_dir" python -m pip install -c "$workspace_dir/tools/constraints-vision.txt" -e "$workspace_dir/zekeeparm_SDK[motion]"
     step "单独安装并验证 Ultralytics（YOLO26/YOLOE）"
     "$conda_exe" run --no-capture-output -p "$vision_env_dir" python -m pip install \
       -c "$workspace_dir/tools/constraints-vision.txt" ultralytics==8.4.35

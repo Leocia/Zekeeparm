@@ -5,7 +5,6 @@ from setuptools import find_packages, setup
 package_name = "zekeep_bringup"
 config_files = [
     "config/carry_params.yaml",
-    "config/driver_params.yaml",
     "config/zekeep_hardware.yaml",
 ]
 web_files = [

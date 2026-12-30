@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import threading
+from time import monotonic
 from typing import Any
 
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from zekeep_msgs.msg import ArmStatus, JointMotorState
 from sensor_msgs.msg import JointState
+
+_STARTUP_FEEDBACK_TIMEOUT_S = 0.25
 
 
 def _gripper_motor_to_joint_position(
@@ -33,6 +36,9 @@ class JointStatePublisher:
         self._hardware = hardware
         self._feedback_lock = threading.Lock()
         self._paused = False
+        self._startup_feedback_deadline: float | None = None
+        self._last_error_codes = []
+        self._last_status_codes = []
         self._publisher = node.create_publisher(
             JointState,
             f"/{namespace}/joint_states",
@@ -90,18 +96,38 @@ class JointStatePublisher:
         """Read hardware feedback and publish current joint state."""
         with self._feedback_lock:
             if not self._paused:
-                self._publish()
+                try:
+                    self._publish()
+                finally:
+                    if self._hardware.error_codes != self._last_error_codes:
+                        self._publish_status(read_hardware=False)
 
     def _publish(self) -> None:
+        if self._startup_feedback_deadline is None:
+            self._startup_feedback_deadline = monotonic() + _STARTUP_FEEDBACK_TIMEOUT_S
         try:
             pos, vel, effort = self._hardware.get_joint_state()
+            gripper = (self._hardware.get_gripper_state()
+                       if self._gripper_state_publisher is not None else None)
         except Exception as exc:
-            self._node.get_logger().warn(f"joint state read failed: {exc}")
+            waiting_for_feedback = (
+                isinstance(exc, RuntimeError)
+                and str(exc).endswith(": no motor feedback")
+                and monotonic() < self._startup_feedback_deadline
+            )
+            if not waiting_for_feedback:
+                self._node.get_logger().warn(f"joint state read failed: {exc}")
+            if self._hardware.get_joint_status_codes() != self._last_status_codes:
+                self._publish_status(read_hardware=False)
             return
 
+        # A complete read ends the startup grace period.
+        self._startup_feedback_deadline = 0.0
         msg = JointState()
         msg.header.stamp = self._node.get_clock().now().to_msg()
         status_codes = self._hardware.get_joint_status_codes()
+        if status_codes != self._last_status_codes:
+            self._publish_status(read_hardware=False)
         for i, name in enumerate(self._hardware.joint_names):
             motor_msg = JointMotorState()
             motor_msg.header = msg.header
@@ -117,8 +143,8 @@ class JointStatePublisher:
         msg.velocity = [float(v) for v in vel]
         msg.effort = [float(v) for v in effort]
 
-        if self._gripper_state_publisher is not None:
-            g_pos, g_vel, g_torque, g_status = self._hardware.get_gripper_state()
+        if gripper is not None:
+            g_pos, g_vel, g_torque, g_status = gripper
             joint_pos = _gripper_motor_to_joint_position(
                 float(g_pos),
                 self._hardware.gripper_open_position,
@@ -164,9 +190,9 @@ class JointStatePublisher:
         msg.control_loop_active = self._hardware.control_loop_active
         msg.state_machine = self._hardware.state_machine
         msg.joint_names = self._hardware.joint_names
-        if read_hardware:
-            msg.per_joint_status_code = self._hardware.get_joint_status_codes()
-        else:
-            msg.per_joint_status_code = [0 for _ in self._hardware.joint_names]
+        # Status codes use the local cache even when bus reads are disabled.
+        msg.per_joint_status_code = self._hardware.get_joint_status_codes()
         msg.error_codes = self._hardware.error_codes
+        self._last_error_codes = list(msg.error_codes)
+        self._last_status_codes = list(msg.per_joint_status_code)
         self._status_publisher.publish(msg)

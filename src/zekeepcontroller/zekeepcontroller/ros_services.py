@@ -97,7 +97,10 @@ class ArmServices:
         return self._run(response, action, "disabled", read_hardware=False)
 
     def stop(self, _request, response):
-        return self._run(response, self._hardware.stop_and_hold, "stopped; holding position")
+        response = self._run(response, self._hardware.stop_and_hold, "stopped; holding position")
+        if response.success and not self._hardware.enabled:
+            response.message = "stopped; arm disabled"
+        return response
 
     def safe_home(
         self, _request: Trigger.Request, response: Trigger.Response
@@ -152,7 +155,7 @@ class ArmServices:
     ) -> SetZero.Response:
         def action() -> None:
             self._hardware.stop_gravity_compensation()
-            if not self._hardware.set_zero(request.joint_name):
+            if not self._hardware.set_zero(request.joint_name, confirm=request.confirm):
                 raise RuntimeError("set_zero failed")
 
         return self._run(response, action, "set_zero complete")
@@ -171,7 +174,8 @@ class ArmServices:
             response.success = False
             response.message = str(exc)
             response.q_solution = []
-        self._node.publish_arm_status()
+        # IK already read feedback; status publishing must not poll the bus again.
+        self._node.publish_arm_status(read_hardware=False)
         return response
 
     def set_gripper(

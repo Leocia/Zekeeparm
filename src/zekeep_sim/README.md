@@ -8,7 +8,7 @@
 cd "$ZKEEP_WS"
 bash tools/install_optional.sh sim
 bash tools/env.sh ros ros2 launch zekeep_bringup web_sim.launch.py \
-  python_executable:="${ZKEEP_ROS_VENV:-$PWD/.venv-ros}/bin/python"
+  python_executable:="$(bash tools/env.sh ros python -c 'import sys; print(sys.executable)')"
 ```
 
 主控制网页已移除 MuJoCo 入口和仿真轮询。本后端仍可独立启动，通过 `http://127.0.0.1:8083/state` 查询；不自动占用网页模型。
@@ -21,7 +21,7 @@ bash tools/env.sh ros ros2 launch zekeep_bringup web_sim.launch.py \
 
 ## 模型与边界
 
-模型运行时从现有 URDF 读取关节原点、轴、限位、TCP、质量和惯性，保留实机文件。夹爪每指行程 0–35mm，总开口 0–70mm。URDF 的 STL 作为外观，机械臂碰撞使用 MuJoCo 网格凸包；夹指接触使用 STL 末端范围的盒体近似。当前机器人自身碰撞未启用；此模型不能证明实机路径安全。
+模型运行时从现有 URDF 读取关节原点、轴、限位、TCP、质量和惯性，保留实机文件。夹爪每指行程 0–31 mm，总开口 0–62 mm。URDF 的 STL 作为外观，机械臂碰撞使用 MuJoCo 网格凸包；夹指接触使用 STL 末端范围的盒体近似。当前机器人自身碰撞未启用；此模型不能证明实机路径安全。
 
 首版场景是一块 50mm 红色方块，抓取方向为竖直，放置位置沿 X 增加 60mm。物体默认质量 0.04kg，摩擦系数 1.2，桌面 Z=0。启动参数 `object_mass`、`friction`、`table_z` 可调整；参数尚未做实物接触标定。仅支持本场景的单次抓放，IK/接触/抬升/放置失败均明确返回失败。
 
@@ -30,7 +30,7 @@ bash tools/env.sh ros ros2 launch zekeep_bringup web_sim.launch.py \
 ```bash
 cd "$ZKEEP_WS"
 MUJOCO_GL=egl PYTHONPATH=src/zekeep_sim \
-  "${ZKEEP_ROS_VENV:-$PWD/.venv-ros}/bin/python" -m zekeep_sim.server --bringup src/zekeep_bringup
+  "$(bash tools/env.sh ros python -c 'import sys; print(sys.executable)')" -m zekeep_sim.server --bringup src/zekeep_bringup
 ```
 
 MuJoCo 和 NumPy 是运行依赖，离屏相机需要可用 EGL。图像失败时显示具体错误，不伪造检测。模型和渲染依据 [MuJoCo XML 文档](https://mujoco.readthedocs.io/en/stable/XMLreference.html)与 [Python 文档](https://mujoco.readthedocs.io/en/stable/python.html)。

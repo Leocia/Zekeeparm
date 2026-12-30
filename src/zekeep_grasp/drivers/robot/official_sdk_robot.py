@@ -18,6 +18,7 @@ import pinocchio as pin
 
 from .grasp_driver import (
     GraspDriver,
+    GRIPPER_MAX_DISTANCE_M,
     ensure_rebot_sdk_in_syspath,
     find_rebot_repo_root,
     selected_arm_config,
@@ -27,31 +28,14 @@ try:
 except ImportError:
     from utils.sdk_exclusive import assert_sdk_exclusive
 
+from .ready_config import format_ready_joints, parse_ready_joints
 
-READY_JOINTS = np.array(
-    [
-        0.0,
-        0.698131701,
-        0.698131701,
-        -0.610865238,
-        0.0,
-        0.0,
-    ],
-    dtype=np.float64,
-)
-# FK of READY_JOINTS at official_tcp in the synchronized ROS/SDK model.
-READY_POSE = np.array(
-    [
-        0.266538088583891,
-        0.000000690310856,
-        0.208550254368663,
-        -1.570884022399375,
-        0.610872584731662,
-        0.000008476898766,
-    ],
-    dtype=np.float64,
-)
-SDK_GRAVITY_TAU_SCALE = (1.0, 1.55, 1.55, 1.0, 1.0, 1.0)
+
+# Ready pose single source of truth: official_sdk.ready_joints in
+# config/default.yaml, parsed and validated in OfficialSdkRobot.__init__.
+# No hardcoded fallback. SRDF, hardware follow ready_pose and
+# robot.ready_pose must match it; see scripts/test_ready_pose_consistency.py.
+SDK_GRAVITY_TAU_SCALE = (1.0,) * 6
 
 
 class OfficialKinematics:
@@ -265,6 +249,14 @@ class OfficialSdkRobot:
             urdf_path,
             multistart_retries=int(ik_cfg.get("multistart_retries", 0)),
         )
+        self._ready_joints = parse_ready_joints(
+            official_cfg, self.kinematics.joint_limits
+        )
+        print(
+            "[ready] official_sdk.ready_joints = "
+            f"{format_ready_joints(self._ready_joints)} rad",
+            flush=True,
+        )
         self._arm: Any = None
         self._controller: Any = None
         self.grasp_driver: GraspDriver | None = None
@@ -308,9 +300,8 @@ class OfficialSdkRobot:
         if controller._arm_control_mode != "mit":
             raise RuntimeError("gravity_tau_scale requires MIT arm control")
         arm_group = controller._arm_group
-        sdk_scale = np.asarray(SDK_GRAVITY_TAU_SCALE)
-        correction_negative = self.gravity_tau_scale / sdk_scale
-        correction_positive = self.gravity_tau_scale_positive / sdk_scale
+        correction_negative = self.gravity_tau_scale
+        correction_positive = self.gravity_tau_scale_positive
         raw_send_mit = arm_group.send_mit
 
         def scaled_send_mit(
@@ -365,13 +356,11 @@ class OfficialSdkRobot:
     def control_loop_active(self) -> bool:
         return bool(self._arm is not None and self._arm.control_loop_active)
 
-    @staticmethod
-    def ready_joints() -> np.ndarray:
-        return READY_JOINTS.copy()
+    def ready_joints(self) -> np.ndarray:
+        return self._ready_joints.copy()
 
-    @staticmethod
-    def ready_pose() -> np.ndarray:
-        return READY_POSE.copy()
+    def ready_pose(self) -> np.ndarray:
+        return self.kinematics_pose(self._ready_joints)
 
     def connect(self) -> None:
         robot_cfg = self.cfg.get("robot") or {}
@@ -397,7 +386,7 @@ class OfficialSdkRobot:
         self._validate_private_sdk_api()
         gripper_config = dict(robot_cfg.get("gripper") or {})
         gripper_config["max_distance_m"] = float(
-            robot_cfg.get("gripper_max_width_m", 0.06517241379310346)
+            robot_cfg.get("gripper_max_width_m", GRIPPER_MAX_DISTANCE_M)
         )
         self.grasp_driver = GraspDriver(
             self._arm,
@@ -524,6 +513,8 @@ class OfficialSdkRobot:
             )
 
     def _wait_for_target_reached(self, expected_joints: np.ndarray, *, cancel_event=None) -> None:
+        from zekeeparm_SDK.actuator.joint_group import StaleMotorFeedbackError
+
         safety = self.cfg.get("safety") or {}
         expected = np.asarray(expected_joints, dtype=np.float64).reshape(6)
         position_tolerance = float(safety.get("motion_position_tolerance_rad", 0.005))
@@ -536,7 +527,19 @@ class OfficialSdkRobot:
         velocity = np.zeros(6, dtype=np.float64)
         while time.monotonic() < deadline:
             self._check_motion_cancelled(cancel_event)
-            actual, velocity, _ = self._arm.get_state(request_feedback=True)
+            try:
+                actual, velocity, _ = self._arm.get_state(request_feedback=True)
+            except StaleMotorFeedbackError as exc:
+                if self.grasp_driver is None or exc.joint_name != self.grasp_driver._gripper_name:
+                    raise
+                # Damiao feedback requests are asynchronous. Allow one reply cycle,
+                # then require a fresh, validated sample from every motor.
+                consecutive = 0
+                time.sleep(min(0.005, sample_interval))
+                self._check_motion_cancelled(cancel_event)
+                if time.monotonic() >= deadline:
+                    raise
+                actual, velocity, _ = self._arm.get_state(request_feedback=True)
             self._check_motion_cancelled(cancel_event)
             actual = np.asarray(actual[:6], dtype=np.float64)
             velocity = np.asarray(velocity[:6], dtype=np.float64)
@@ -553,12 +556,16 @@ class OfficialSdkRobot:
 
         errors = np.abs(actual - expected)
         worst_joint = int(np.argmax(errors))
+        command = float(self._controller._q_target[worst_joint])
         raise RuntimeError(
             f"joint target did not settle: joint{worst_joint + 1} "
             f"actual={actual[worst_joint]:.4f}rad target={expected[worst_joint]:.4f}rad "
             f"error={errors[worst_joint]:.4f}rad limit={position_tolerance:.4f}rad "
             f"max_velocity={np.max(np.abs(velocity)):.4f}rad/s "
-            f"velocity_limit={velocity_tolerance:.4f}rad/s"
+            f"velocity_limit={velocity_tolerance:.4f}rad/s "
+            f"command={command:.4f}rad "
+            f"command_minus_target={command - expected[worst_joint]:+.4f}rad "
+            f"actual_minus_command={actual[worst_joint] - command:+.4f}rad"
         )
 
     def current_joints(self) -> np.ndarray:
@@ -572,7 +579,7 @@ class OfficialSdkRobot:
     def solve_pose_sequence(self, poses) -> list[np.ndarray]:
         return self.kinematics.solve_pose_sequence(list(poses), self.current_joints())
 
-    def open_gripper(self, width_m: float = 0.06517241379310346, cancel_event=None) -> None:
+    def open_gripper(self, width_m: float = GRIPPER_MAX_DISTANCE_M, cancel_event=None) -> None:
         if self.grasp_driver is None:
             raise RuntimeError("SDK robot is not connected")
         if cancel_event is None:
@@ -627,7 +634,15 @@ class OfficialSdkRobot:
                             self.move_joints_and_wait(np.zeros(6), duration, cancel_event=cancelled)
                             if cancelled.wait(1.0):
                                 raise RuntimeError("shutdown interrupted")
-                            self.release(cancel_event=cancelled)
+                            # Homing exit: open the gripper, pause, then
+                            # close it again with the formal torque-limited
+                            # grasp close (not a bare position rush to 0).
+                            notice("[Exit] opening gripper")
+                            self.open_gripper(cancel_event=cancelled)
+                            if cancelled.wait(0.5):
+                                raise RuntimeError("shutdown interrupted")
+                            notice("[Exit] closing gripper")
+                            self.grasp(cancel_event=cancelled)
                             self._check_motion_cancelled(cancelled)
                             break
                         except (Exception, KeyboardInterrupt) as exc:

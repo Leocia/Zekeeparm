@@ -21,6 +21,8 @@ def create_configurations(
         "model",
         "channel",
         "auto_enable",
+        "motion_authorized",
+        "gravity_compensation_supervised_trial_authorized",
         "joint_state_rate",
         "cmd_arbitration",
         "arm_namespace",
@@ -35,6 +37,8 @@ def create_common_arguments(
     bringup_share: Any,
     *,
     include_visualization_options: bool = False,
+    default_motion_authorized: str = "true",
+    default_gravity_trial_authorized: str = "false",
 ) -> list[DeclareLaunchArgument]:
     """Declare controller arguments shared by driver and full bringup."""
     arguments = [
@@ -50,6 +54,19 @@ def create_common_arguments(
             "auto_enable",
             default_value="false",
             description="Enable motor control automatically after connecting",
+        ),
+        DeclareLaunchArgument(
+            "motion_authorized",
+            default_value=default_motion_authorized,
+            description="Authorize normal motor output for this launch",
+        ),
+        DeclareLaunchArgument(
+            "gravity_compensation_supervised_trial_authorized",
+            default_value=default_gravity_trial_authorized,
+            description=(
+                "Authorize a supervised gravity-compensation / "
+                "feedforward trial with unverified dynamics for this launch"
+            ),
         ),
         DeclareLaunchArgument("joint_state_rate", default_value="100.0"),
         DeclareLaunchArgument("cmd_arbitration", default_value="reject"),
@@ -80,6 +97,14 @@ def create_controller_node(
         "channel": configurations["channel"],
         "auto_enable": ParameterValue(
             configurations["auto_enable"],
+            value_type=bool,
+        ),
+        "motion_authorized": ParameterValue(
+            configurations["motion_authorized"],
+            value_type=bool,
+        ),
+        "gravity_compensation_supervised_trial_authorized": ParameterValue(
+            configurations["gravity_compensation_supervised_trial_authorized"],
             value_type=bool,
         ),
         "joint_state_rate": configurations["joint_state_rate"],

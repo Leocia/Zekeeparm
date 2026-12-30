@@ -17,7 +17,11 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
-            *create_common_arguments(bringup_share),
+            *create_common_arguments(
+                bringup_share,
+                default_motion_authorized="true",
+                default_gravity_trial_authorized="true",
+            ),
             DeclareLaunchArgument("python_executable", default_value="",
                                   description="Optional SDK Python interpreter"),
             create_controller_node(configurations,

@@ -85,6 +85,7 @@ class RebotArmEndPose:
         use_gravity_ff: bool = True,
         urdf_path: str | Path | None = None,
         end_effector_frame: str | None = None,
+        gripper_open_position: float | None = None,
     ) -> None:
         if arm_control_mode not in ("mit", "posvel"):
             raise ValueError("arm_control_mode must be 'mit' or 'posvel'")
@@ -111,6 +112,12 @@ class RebotArmEndPose:
                     f"in {urdf_path}"
                 )
         self._data = self._model.createData()
+        # IK and the control thread may run concurrently.
+        self._gravity_data = self._model.createData()
+        self._motor_directions = np.array([j.model_direction for j in self._arm_group._jcfgs])
+        if arm_control_mode == "mit" and use_gravity_ff:
+            if list(self._model.names[1:self._n + 1]) != self._arm_group.joint_names:
+                raise ValueError("MIT gravity model and arm joint order differ")
 
         self._traj_params = TrajPlanParams(dt=dt, profile=profile)
         self._ik_solver_params = TrajIKParams(
@@ -122,7 +129,11 @@ class RebotArmEndPose:
 
         self._q_target: np.ndarray = np.zeros(self._n)
         self._qd_target: np.ndarray = np.zeros(self._n)
+        if gripper_open_position is not None and not (0.0 < gripper_open_position <= 1.30):
+            raise ValueError("gripper_open_position must be within (0, 1.30] rad")
+        self._gripper_open_position = gripper_open_position
         self._gripper_target: float = 0.0
+        self._gripper_released = False
         self._running = False
 
         self._traj: list[np.ndarray] = []
@@ -136,26 +147,66 @@ class RebotArmEndPose:
     # ── 生命周期 ───────────────────────────────────────────────────────────
 
     def start(self) -> None:
+        if self._running:
+            return
+        if self.rebotarm.control_loop_active:
+            raise RuntimeError("The arm already has an active control loop")
         self.rebotarm.connect()
-        if self._arm_group:
+        try:
             if self._arm_control_mode == "mit":
-                ok = self._arm_group.mode_mit(
+                arm_ready = self._arm_group.mode_mit(
                     kp=self._arm_group._mit_kp,
                     kd=self._arm_group._mit_kd,
                 )
             else:
-                ok = self._arm_group.mode_pos_vel()
-            if not ok:
-                raise RuntimeError("arm mode switch failed; refusing to enable")
-        if self._has_gripper:
-            if not self._gripper_group.mode_mit():
-                raise RuntimeError("gripper mode switch failed; refusing to enable")
-        if self._arm_group:
+                arm_ready = self._arm_group.mode_pos_vel()
+            if not arm_ready:
+                raise RuntimeError(f"Failed to set arm control mode to {self._arm_control_mode}")
+            if self._has_gripper and not self._gripper_group.mode_mit():
+                raise RuntimeError("Failed to set gripper control mode to mit")
+
+            self._hold_startup_positions()
             self._arm_group.enable()
-        if self._has_gripper:
-            self._gripper_group.enable()
-        self.rebotarm.start_control_loop(self._loop_cb)
+            if self._has_gripper:
+                self._gripper_group.enable()
+            self.rebotarm.start_control_loop(self._loop_cb)
+        except BaseException as startup_error:
+            try:
+                self.rebotarm.disconnect()
+            except Exception as cleanup_error:
+                raise startup_error from cleanup_error
+            raise
         self._running = True
+
+    def _hold_startup_positions(self) -> None:
+        names = self._arm_group.joint_names
+        if self._has_gripper:
+            names += self._gripper_group.joint_names
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            self.rebotarm._poll_state(request_feedback=True)
+            try:
+                states = self._arm_group._read_feedback(request_feedback=False)
+                if self._has_gripper:
+                    states += self._gripper_group._read_feedback(request_feedback=False)
+            except RuntimeError:
+                time.sleep(0.01)
+                continue
+            if len(states) == len(names):
+                raw = np.array([state.pos for state in states[:self._n]])
+                mapping = getattr(self.rebotarm, "_rebot_joint_mapping", None)
+                # _q_target is in command coordinates: model coords when a
+                # mapping converts at send time, raw motor coords otherwise.
+                self._q_target[:] = (
+                    mapping.motor_to_model_positions(raw)
+                    if mapping is not None else raw
+                )
+                self._qd_target.fill(0.0)
+                if self._has_gripper:
+                    self.set_gripper_target(states[self._n].pos)
+                return
+            time.sleep(0.01)
+        raise RuntimeError("Missing or invalid startup position feedback")
 
     def end(self) -> None:
         if not self._running:
@@ -165,6 +216,7 @@ class RebotArmEndPose:
         self._running = False
 
     def __enter__(self) -> "RebotArmEndPose":
+        self.start()
         return self
 
     def __exit__(self, *args) -> None:
@@ -174,19 +226,27 @@ class RebotArmEndPose:
 
     def set_gripper_target(self, pos: float) -> None:
         target = float(pos)
-        if not np.isfinite(target) or not 0.0 <= target <= 1.35:
-            raise ValueError("gripper target must be within [0, 1.35] rad")
+        if not np.isfinite(target) or not 0.0 <= target <= 1.30:
+            raise ValueError("gripper target must be within [0, 1.30] rad")
         self._gripper_target = target
+        self._gripper_released = False
 
-    def open_gripper(self) -> None:
-        if self._has_gripper:
-            self._gripper_group._mit_kp.fill(0)
-            self._gripper_group._mit_kd.fill(0)
-            self.set_gripper_target(1.35)
+    def open_gripper(self, target: float | None = None) -> None:
+        # The bridge SDK's no-argument open releases the gripper with zero MIT gains.
+        # An explicitly calibrated opening continues to use position control.
+        if not self._has_gripper:
+            return
+        pos = self._gripper_open_position if target is None else target
+        if pos is None:
+            self._gripper_released = True
+            return
+        if not (0.0 < pos <= 1.30):
+            raise ValueError("gripper open target must be within (0, 1.30] rad")
+        self.set_gripper_target(float(pos))
 
     def close_gripper(self) -> None:
         if self._has_gripper:
-            self._gripper_target = 0.0
+            self.set_gripper_target(0.0)
 
     def safe_home(
         self,
@@ -242,6 +302,29 @@ class RebotArmEndPose:
             time.sleep(self._dt)
         self._vlim_override = None
 
+    def _require_motion_mapping(self) -> None:
+        """Refuse POS_VEL end-pose motion without a joint mapping (P0-7).
+
+        IK works in model coordinates; POS_VEL sends _q_target as-is.
+        Without a mapping (SDK set_joint_mapping or the grasp adapter's
+        installed mapping) the six model_direction=-1 axes would be
+        commanded with flipped signs. MIT mode converts directions
+        internally and does not need this guard.
+        """
+        error = getattr(self.rebotarm, "control_loop_error", None)
+        if error is not None:
+            raise RuntimeError(
+                f"control loop stopped with an error; refusing motion: {error}"
+            )
+        if self._arm_control_mode == "posvel" and not getattr(
+                self.rebotarm, "_rebot_joint_mapping_installed", False):
+            raise RuntimeError(
+                "POS_VEL end-pose motion requires a joint mapping; call "
+                "arm.set_joint_mapping(directions, encoder_zeros, "
+                "model_zeros) first (directions=None uses the YAML "
+                "model_direction values). Refusing to guess axis signs."
+            )
+
     def move_to_ik(
         self,
         x: float,
@@ -251,11 +334,12 @@ class RebotArmEndPose:
         pitch: float = 0.0,
         yaw: float = 0.0,
     ) -> bool:
+        self._require_motion_mapping()
         if not self._running:
             return False
 
         q_curr, _, _ = self.rebotarm.get_state()
-        q_curr = pad_q_for_model(self._model, q_curr, self._n)
+        q_curr = pad_q_for_model(self._model, self._model_axes(q_curr), self._n)
         T_target = pos_rot_to_se3(
             np.array([x, y, z]), roll=roll, pitch=pitch, yaw=yaw,
         )
@@ -269,7 +353,7 @@ class RebotArmEndPose:
             print(f"[RebotArmEndPose/IK] IK 未收敛  err={result.error:.3e}")
             return False
 
-        self._q_target = result.q[:self._n].copy()
+        self._q_target = self._model_axes(result.q).copy()
         return True
 
     def move_to_traj(
@@ -282,11 +366,12 @@ class RebotArmEndPose:
         yaw: float = 0.0,
         duration: float = 2.0,
     ) -> bool:
+        self._require_motion_mapping()
         if not self._running:
             return False
 
         q_start, _, _ = self.rebotarm.get_state()
-        q_start = pad_q_for_model(self._model, q_start, self._n)
+        q_start = pad_q_for_model(self._model, self._model_axes(q_start), self._n)
 
         T_target = pos_rot_to_se3(
             np.array([x, y, z]), roll=roll, pitch=pitch, yaw=yaw,
@@ -324,7 +409,7 @@ class RebotArmEndPose:
             print("[RebotArmEndPose/Traj] 轨迹为空")
             return False
 
-        pts = [pt.q[: self._n].copy() for pt in joint_traj]
+        pts = [self._model_axes(pt.q).copy() for pt in joint_traj]
         duration = self._posvel_duration(pts, q_start[: self._n], duration)
 
         self._stop_send.set()
@@ -343,16 +428,35 @@ class RebotArmEndPose:
 
     # ── 控制循环 ───────────────────────────────────────────────────────────
 
+    def _model_axes(self, values: np.ndarray) -> np.ndarray:
+        """The zero-offset direction transform is its own inverse."""
+        arm = values[:self._n]
+        if self._arm_control_mode != "mit" or getattr(self.rebotarm, "_rebot_joint_mapping_installed", False):
+            return arm
+        return self._motor_directions * arm
+
+    def _gravity_feedforward(self) -> np.ndarray:
+        # Drain incoming MIT replies without sending extra requests at control rate.
+        self.rebotarm._poll_state(request_feedback=False)
+        samples = self._arm_group._read_feedback(request_feedback=False)
+        raw = np.array([s.pos for s in samples])
+        mapping = getattr(self.rebotarm, "_rebot_joint_mapping", None)
+        if mapping is not None:
+            # The grasp adapter converts outgoing torque to motor coordinates.
+            q = mapping.motor_to_model_positions(raw)
+        else:
+            q = self._model_axes(raw)
+        gravity = compute_generalized_gravity(self._model, q, self._gravity_data)
+        if not np.isfinite(gravity).all():
+            raise RuntimeError("Invalid MIT gravity torque")
+        return self._model_axes(gravity)
+
     def _loop_cb(self, _: RebotArm, dt: float) -> None:
         if self._arm_group:
             if self._arm_control_mode == "mit":
                 tau_ff = np.zeros(self._n)
                 if self._use_gravity_ff:
-                    q_now = self._arm_group.get_positions(request_feedback=False)
-                    q_now = pad_q_for_model(self._model, q_now, self._n)
-                    tau_ff = compute_generalized_gravity(self._model, q_now, self._data)[: self._n]
-                    tau_ff[1] *= 1.55  # joint2 额外补偿
-                    tau_ff[2] *= 1.55  # joint3 额外补偿
+                    tau_ff = self._gravity_feedforward()
 
                 self._arm_group.send_mit(
                     self._q_target,
@@ -369,10 +473,13 @@ class RebotArmEndPose:
                 )
                 self._arm_group.send_pos_vel(self._q_target, vlim=vlim)
         if self._has_gripper:
+            released = self._gripper_released
+            kp = np.zeros_like(self._gripper_group._mit_kp) if released else self._gripper_group._mit_kp
+            kd = np.zeros_like(self._gripper_group._mit_kd) if released else self._gripper_group._mit_kd
             self._gripper_group.send_mit(
                 np.array([self._gripper_target]),
-                kp=self._gripper_group._mit_kp,
-                kd=self._gripper_group._mit_kd,
+                kp=kp,
+                kd=kd,
             )
 
     # ── 轨迹发送线程 ──────────────────────────────────────────────────────

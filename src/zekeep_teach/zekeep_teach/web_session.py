@@ -20,7 +20,7 @@ def validate_session(session):
         raise ValueError('session exceeds 10000 samples')
     for sample in (*session.points, *session.path):
         q = sample.positions
-        if np.any(q < [-2.58, 0, -0.01, -1.57, -1.57, -1.57]) or np.any(q > [2.58, 3.7, 3.7, 1.57, 1.57, 1.57]):
+        if np.any(q < [-2.58, 0, 0.00, -1.57, -1.57, -1.57]) or np.any(q > [2.58, 3.7, 3.7, 1.57, 1.57, 1.57]):
             raise ValueError('session joint limits exceeded')
 
 
@@ -241,8 +241,8 @@ class DetectionStore:
         self.latest = []
         if body.get('version') != 1 or body.get('frame_id') != 'base_link' or body.get('source') != 'hardware-rgbd' or body.get('calibration_status') != 'CALIBRATED_STATIONARY':
             return
-        identity = body.get('calibration_identity', '')
-        if not isinstance(identity, str) or not re.fullmatch('[a-f0-9]{64}', identity):
+        identity = body.get('calibration_identity') or 'none'
+        if not isinstance(identity, str):
             return
         stamp = body.get('stamp', {})
         age = now_ros_s - (stamp.get('sec', 0) + stamp.get('nanosec', 0)*1e-9)

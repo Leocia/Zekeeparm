@@ -1,16 +1,26 @@
 [project]
 name = "zekeeparm-sdk"
-version = "0.1.0"
+version = "0.1.8"
 description = "Zekeeparm Python control SDK for Damiao motors"
 readme = "README.md"
-requires-python = ">=3.10,<3.12"
+requires-python = ">=3.10,<3.13"
 dependencies = [
-    "meshcat>=0.3.2",
-    "pin==3.9.0",
-    "numpy==1.26.4",
+    "numpy>=1.23.4",
     "pyyaml>=6.0",
+    "motorbridge==0.6.1",
+]
+
+[project.optional-dependencies]
+motion = [
+    "pin==3.9.0",
+    "ufca-ik==0.2.2",
+    "meshcat>=0.3.2",
     "matplotlib>=3.10.0",
-    "motorbridge==0.5.1",
+]
+# Conda Pinocchio ships its own URDF and XML libraries.
+pypi = [
+    "cmeel-urdfdom==4.0.1",
+    "cmeel-tinyxml2==10.0.0",
 ]
 
 [build-system]
@@ -19,3 +29,8 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 include = ["zekeeparm_SDK*"]
+
+namespaces = false
+
+[tool.setuptools.package-data]
+zekeeparm_SDK = ["config/rebotarm_dm.yaml", "urdf/sixaxis.urdf"]

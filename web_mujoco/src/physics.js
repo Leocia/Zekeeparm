@@ -42,7 +42,7 @@ export class Physics {
   }
 
   setGripper(width) {
-    if (!Number.isFinite(width) || width < 0 || width > .07) throw new Error('夹爪总开口范围为 0–70 mm');
+    if (!Number.isFinite(width) || width < 0 || width > .062) throw new Error('夹爪总开口范围为 0–62 mm');
     this.fingers.forEach(f => { this.data.ctrl[f.act] = width / 2; });
   }
 

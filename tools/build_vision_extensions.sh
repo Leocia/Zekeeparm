@@ -7,9 +7,13 @@ workspace_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 export CC="${CC:-gcc-11}"
 export CXX="${CXX:-g++-11}"
 export PATH="$CUDA_HOME/bin:$PATH"
-python - <<'CHECK'
+python - "$workspace_dir" <<'CHECK'
 import sys
 import subprocess
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]) / 'src/zekeep_grasp'))
+from utils.native_runtime import preload_environment_libstdcpp
+preload_environment_libstdcpp()
 import torch
 assert sys.version_info[:2] == (3, 10), "Python 3.10 required"
 assert torch.__version__.split("+")[0] == "2.7.1", torch.__version__
@@ -29,5 +33,5 @@ for name in ("pointnet2", "knn"):
                     ignore=shutil.ignore_patterns("build", "dist", "*.so", "*.o", "*.egg-info", "__pycache__"))
 COPY
 python -m pip install --no-build-isolation --no-deps "$build_dir/pointnet2" "$build_dir/knn"
-python -c 'import torch; import pointnet2._ext; from knn_pytorch import knn_pytorch; print(torch.__version__, torch.version.cuda)'
+python -c 'import sys; from pathlib import Path; sys.path.insert(0, str(Path(sys.argv[1]) / "src/zekeep_grasp")); from utils.native_runtime import preload_environment_libstdcpp; preload_environment_libstdcpp(); import torch; import pointnet2._ext; from knn_pytorch import knn_pytorch; print(torch.__version__, torch.version.cuda)' "$workspace_dir"
 printf 'Build sources retained for diagnostics: %s\n' "$build_dir"

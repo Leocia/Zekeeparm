@@ -16,6 +16,7 @@ from .clik_tracker import (
     JointTrajectoryPoint,
     track_trajectory,
 )
+CLIKParams = IKParams  # 向后兼容别名
 from .trajectory_planner import (
     TrajStats,
     plan_joint_space_trajectory,

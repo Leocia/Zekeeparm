@@ -58,31 +58,35 @@ class MotionWorker:
         self._robot = robot
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
-        self._error: BaseException | None = None
-        self._label = ""
 
     @property
     def active(self) -> bool:
         with self._lock:
             return self._thread is not None and self._thread.is_alive()
 
-    def start(self, action: Callable[[], None], *, label: str) -> None:
+    def start(
+        self,
+        action: Callable[[], None],
+        *,
+        label: str,
+        report: Callable[[str], None],
+    ) -> None:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 raise RuntimeError("another replay is already active")
-            self._error = None
-            self._label = str(label)
 
             def run() -> None:
+                report(f"[Replay] {label} started")
                 try:
                     action()
                 except BaseException as exc:
-                    with self._lock:
-                        self._error = exc
+                    report(f"[Replay] {label} ended: {exc}")
+                else:
+                    report(f"[Replay] {label} completed")
 
             self._thread = threading.Thread(
                 target=run,
-                name=f"teach-{self._label}",
+                name=f"teach-{label.replace(' ', '-')}",
                 daemon=True,
             )
             self._thread.start()
@@ -91,7 +95,7 @@ class MotionWorker:
         if self.active:
             self._robot.cancel_replay()
 
-    def join(self, *, timeout_s: float, raise_error: bool = True) -> None:
+    def join(self, *, timeout_s: float) -> None:
         with self._lock:
             thread = self._thread
         if thread is None:
@@ -100,20 +104,7 @@ class MotionWorker:
         if thread.is_alive():
             raise TimeoutError("replay worker did not stop; safe exit is blocked")
         with self._lock:
-            error = self._error
             self._thread = None
-            self._error = None
-        if error is not None and raise_error:
-            raise error
-
-    def completed_error(self) -> BaseException | None:
-        with self._lock:
-            thread = self._thread
-            error = self._error
-        if thread is None or thread.is_alive():
-            return None
-        self.join(timeout_s=0.0, raise_error=False)
-        return error
 
 
 def stop_worker_for_safe_exit(
@@ -131,7 +122,7 @@ def stop_worker_for_safe_exit(
         except Exception as exc:
             report(f"[Exit] cancel request failed; retrying: {exc}")
         try:
-            worker.join(timeout_s=timeout_s, raise_error=False)
+            worker.join(timeout_s=timeout_s)
             return
         except TimeoutError:
             report("[Exit] replay is still stopping; home and disable remain blocked")
@@ -158,6 +149,11 @@ def build_teach_config(
             values.get("replay_max_velocity_rad_s", 0.10)
         ),
         minimum_segment_s=float(values.get("minimum_segment_s", 0.05)),
+        replay_use_recorded_timing=values.get("replay_use_recorded_timing", True),
+        recorded_replay_max_velocity_rad_s=float(values.get("recorded_replay_max_velocity_rad_s", 1.0)),
+        replay_max_acceleration_rad_s2=float(values.get("replay_max_acceleration_rad_s2", 10.0)),
+        replay_smoothing_time_s=float(values.get("replay_smoothing_time_s", 0.05)),
+        replay_max_smoothing_deviation_rad=float(values.get("replay_max_smoothing_deviation_rad", 0.01)),
         settle_position_tolerance_rad=float(
             values.get("settle_position_tolerance_rad", 0.005)
         ),
@@ -187,6 +183,9 @@ def build_teach_config(
         config.duplicate_point_distance_rad,
         config.path_minimum_distance_rad,
         config.replay_max_velocity_rad_s,
+        config.recorded_replay_max_velocity_rad_s,
+        config.replay_max_acceleration_rad_s2,
+        config.replay_max_smoothing_deviation_rad,
         config.minimum_segment_s,
         config.settle_position_tolerance_rad,
         config.waypoint_position_tolerance_rad,
@@ -199,8 +198,12 @@ def build_teach_config(
     ]
     if not np.all(np.isfinite(numeric)) or any(value <= 0.0 for value in numeric):
         raise ValueError("teaching timing, tolerance, and speed values must be positive")
+    if not np.isfinite(config.replay_smoothing_time_s) or config.replay_smoothing_time_s < 0:
+        raise ValueError("replay_smoothing_time_s must be finite and nonnegative")
     if config.settle_required_samples <= 0:
         raise ValueError("settle_required_samples must be positive")
+    if not isinstance(config.replay_use_recorded_timing, bool):
+        raise ValueError("replay_use_recorded_timing must be a boolean")
     return config, runtime
 
 
@@ -221,6 +224,8 @@ def dispatch_key(
     confirm_path_overwrite: Callable[[], bool] | None = None,
 ) -> bool:
     """Execute one terminal command and return whether the loop continues."""
+    if key in ("\r", "\n"):
+        return True
     if key == "Q":
         report("[Key Q] safe exit requested")
         return False
@@ -251,11 +256,9 @@ def dispatch_key(
             raise RuntimeError("there is no discrete point to remove")
         report("[Key U] last teaching point removed")
     elif key == "1":
-        worker.start(robot.replay_points, label="point-replay")
-        report("[Key 1] point replay started")
+        worker.start(robot.replay_points, label="point replay", report=report)
     elif key == "2":
-        worker.start(robot.replay_path, label="path-replay")
-        report("[Key 2] path replay started")
+        worker.start(robot.replay_path, label="path replay", report=report)
     elif key == "S":
         saved_path = robot.save(output_path)
         report(f"[Key S] saved: {saved_path}")
@@ -315,9 +318,6 @@ def run_terminal(
                 return approved
 
             while keep_running:
-                completed_error = worker.completed_error()
-                if completed_error is not None:
-                    print(f"\r\n[Replay] {completed_error}")
                 now = time.monotonic()
                 if robot.continuous_recording and now >= next_sample_monotonic:
                     try:
@@ -335,7 +335,7 @@ def run_terminal(
                         robot,
                         worker,
                         output_path,
-                        report=lambda message: print(f"\r\n{message}"),
+                        report=lambda message: print(f"\r\n{message}", flush=True),
                         confirm_path_overwrite=confirm_path_overwrite,
                     )
                 except Exception as exc:
@@ -352,7 +352,7 @@ def run_terminal(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="ROS gravity-compensation teaching and low-speed replay"
+        description="ROS gravity-compensation teaching and recorded-timing replay"
     )
     parser.add_argument("--input", type=Path, help="load an existing teaching JSON")
     parser.add_argument("--output", type=Path, help="teaching JSON output path")

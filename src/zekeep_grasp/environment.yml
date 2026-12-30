@@ -1,4 +1,4 @@
-name: rebotarm
+name: zekeeparm
 channels:
   - conda-forge
   - nodefaults
@@ -10,6 +10,6 @@ dependencies:
   - matplotlib>=3.10.0
   - pyyaml>=6.0
   - pip
-  - setuptools<81
+  - setuptools<80
   - wheel
   - ninja

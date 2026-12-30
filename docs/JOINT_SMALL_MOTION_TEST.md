@@ -16,7 +16,7 @@
 | --- | --- |
 | `joint1` | `-2.58` 至 `2.58` |
 | `joint2` | `0.00` 至 `3.70` |
-| `joint3` | `-0.01` 至 `3.70` |
+| `joint3` | `0.00` 至 `3.70` |
 | `joint4` | `-1.57` 至 `1.57` |
 | `joint5` | `-1.57` 至 `1.57` |
 | `joint6` | `-1.57` 至 `1.57` |
@@ -28,7 +28,7 @@
 打开终端 1：
 
 ```bash
-cd /home/zekeep/Desktop/Zekeeparm
+cd ~/Desktop/Zekeeparm
 source install/setup.bash
 ros2 launch zekeep_bringup driver.launch.py channel:=/dev/ttyACM0
 ```
@@ -40,7 +40,7 @@ ros2 launch zekeep_bringup driver.launch.py channel:=/dev/ttyACM0
 打开终端 2：
 
 ```bash
-cd /home/zekeep/Desktop/Zekeeparm
+cd ~/Desktop/Zekeeparm
 source install/setup.bash
 ros2 launch zekeep_moveit_config hardware.launch.py arm_namespace:=zekeep
 ```
@@ -53,7 +53,7 @@ ros2 launch zekeep_moveit_config hardware.launch.py arm_namespace:=zekeep
 打开终端 3：
 
 ```bash
-cd /home/zekeep/Desktop/Zekeeparm
+cd ~/Desktop/Zekeeparm
 source install/setup.bash
 ros2 action info /zekeep/follow_joint_trajectory
 ros2 topic echo /zekeep/arm_status --once
@@ -159,7 +159,7 @@ ros2 service call /zekeep/stop std_srvs/srv/Trigger '{}'
 当前终端没有加载工作区：
 
 ```bash
-cd /home/zekeep/Desktop/Zekeeparm
+cd ~/Desktop/Zekeeparm
 source install/setup.bash
 ```
 

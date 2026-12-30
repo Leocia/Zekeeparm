@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import copy
 import json
 import math
 import threading
@@ -27,18 +28,21 @@ from zekeep_msgs.action import GripperGrasp, WebGrasp, WebManipulate
 from control_msgs.action import FollowJointTrajectory
 from trajectory_msgs.msg import JointTrajectoryPoint
 from geometry_msgs.msg import Pose
-from moveit_msgs.srv import GetStateValidity
+from moveit_msgs.msg import MoveItErrorCodes, RobotState
+from moveit_msgs.srv import GetCartesianPath, GetPositionFK, GetStateValidity
 from rcl_interfaces.srv import GetParameters
 from std_msgs.msg import String
-from .motion import JOINT_NAMES, MAX_SPEED, checked_joints, joint_segments
+from .motion import (JOINT_NAMES, MAX_SPEED, checked_joints, joint_segments, cartesian_joint_segments,
+                     rpy_quaternion, quaternion_product, quaternion_rpy)
 from .detection_history import recent_observations, WINDOW_S
 from .planner import READ_ONLY_TOOLS, validate_arguments
 from .startup import RobotStartup
+from .vision_mixin import _VisionMixin
 from zekeep_msgs.msg import ArmStatus, JointMotorState
 from zekeep_msgs.srv import GripperCommand, MoveToPoseIK, SetGripper, WebTeachCommand
 
 
-class RobotTools(Node):
+class RobotTools(_VisionMixin, Node):
     def __init__(self, namespace: str = "zekeep", *, command_namespace=None, cancel_event=None, autostart=False) -> None:
         super().__init__("zekeep_llm")
         ns = namespace.strip("/")
@@ -114,6 +118,8 @@ class RobotTools(Node):
         self._set_gripper = self.create_client(SetGripper, f"/{command_ns}/gripper/set")
         self._gripper_parameters = self.create_client(GetParameters, '/ZekeepController/get_parameters')
         self._validity = self.create_client(GetStateValidity, '/check_state_validity')
+        self._fk = self.create_client(GetPositionFK, '/compute_fk')
+        self._cartesian = self.create_client(GetCartesianPath, '/compute_cartesian_path')
         self._task_heartbeat = self.create_client(WebTeachCommand, f"/{ns}/teach/command")
         self._ordinary_gravity_stop = self.create_client(Trigger, f"/{ns}/gravity_compensation/stop")
         self.create_subscription(String, self._vision_topic, self._on_detections, 1)
@@ -133,6 +139,64 @@ class RobotTools(Node):
             self._executor.remove_node(self)
             self._executor.shutdown()
             return super().destroy_node()
+
+    def shutdown_related_backends(self, progress):
+        """Home and disable the arm before stopping this workspace's ROS launchers."""
+        backends = self._startup.running_backends()
+        if not any(backends.values()):
+            return
+        self.poll()
+        task_ready = bool(backends['web_tasks']) and self._task_heartbeat.wait_for_service(timeout_sec=1.0)
+        if task_ready:
+            status = self._call_service(
+                self._task_heartbeat, WebTeachCommand.Request(command='status'),
+                'shutdown_task_status', monitor_motion=False)
+            if not status.success:
+                raise RuntimeError(status.message or '无法确认视觉任务状态')
+            task = json.loads(status.status_json)
+            if task.get('busy') or task.get('owner') or task.get('recording') or task.get('held_object'):
+                raise RuntimeError('机械臂仍有任务、记录或夹持物，请先结束当前操作')
+
+        if backends['driver']:
+            progress('检查机械臂状态')
+            self._spin_until(lambda: self._status is not None, 3.0, '无法确认驱动状态，保留 ROS 进程')
+            self._wait_for_fresh_telemetry()
+            self._require_live_telemetry()
+            if self._status.enabled:
+                if self.hold_unconfirmed:
+                    raise RuntimeError('上一轮运动的停止状态未确认，请先检查机械臂')
+                if backends['web_tasks'] and not task_ready:
+                    raise RuntimeError('无法确认视觉任务是否结束，保留 ROS 进程')
+                if self._status.state_machine == 'GRAVITY_COMP' and self._ai_gravity:
+                    self._call_trigger('gravity_compensation_stop')
+                    self._ai_gravity = False
+                    self._spin_until(
+                        lambda: self._status is not None and self._status.state_machine == 'IDLE',
+                        2.0, '停止重力补偿后未确认进入 IDLE 状态')
+                self._require_ready_status()
+                progress('正在安全回零')
+                self._call_trigger('safe_home')
+                if self.cancel_event is not None and self.cancel_event.is_set():
+                    raise RuntimeError('已取消自动关闭，机械臂保持使能')
+                progress('正在失能')
+                self._call_trigger('disable_robot')
+            self._spin_until(
+                lambda: (self._status is not None and not self._status.enabled
+                         and not self._status.control_loop_active and self._telemetry_is_fresh()
+                         and all(sample[0] == 0 for sample in self._motor_status.values())),
+                5.0, '未确认机械臂电机全部失能，保留 ROS 进程')
+        elif self._triggers['disable_robot'].wait_for_service(timeout_sec=.5):
+            raise RuntimeError('存在未归属本工作区的机械臂驱动，保留相关 ROS 进程')
+
+        if self.cancel_event is not None and self.cancel_event.is_set():
+            raise RuntimeError('已取消自动关闭，保留 ROS 进程')
+        progress('正在关闭视觉感知')
+        with self._vision_lock:
+            self._stop_vision()
+        for name, label in (('web_tasks', '视觉任务'), ('driver', '机械臂驱动'), ('moveit', 'MoveIt')):
+            if backends[name]:
+                progress(f'正在关闭{label}')
+                self._startup.stop_backend(name, backends[name])
 
     def _on_status(self, message: ArmStatus) -> None:
         self._status = message
@@ -168,13 +232,13 @@ class RobotTools(Node):
             if not response.success:raise RuntimeError(response.message)
             return response.status_json
         if tool in ('get_status','get_robot_status'):return self.status_text()
+        if tool=='get_end_pose':return json.dumps(self.get_end_pose(), ensure_ascii=False)
         if tool=='diagnose_ros':
             return json.dumps({'nodes':self.get_node_names(),'services':dict(self.get_service_names_and_types()),
                                'topics':dict(self.get_topic_names_and_types()),'joint_age_s':self._heartbeat_age()},ensure_ascii=False)
         if tool=='gravity_compensation_status':
             response=self._call_service(self._triggers[tool],Trigger.Request(),tool,monitor_motion=False)
-            if not response.success:raise RuntimeError(response.message)
-            return response.message
+            return ('运行中: ' if response.success else '未运行: ') + response.message
         if tool=='detect_blocks':return json.dumps(self.detect_blocks(),ensure_ascii=False)
         if tool=='ik_check':return json.dumps({'success':True,'positions_rad':self.ik(arguments)},ensure_ascii=False)
         if tool in ('stop','disable_robot','gravity_compensation_stop'):
@@ -184,6 +248,8 @@ class RobotTools(Node):
                 return response.message
             result=self._call_trigger(tool)
             self._ai_gravity=False
+            if tool in ('stop', 'disable_robot'):
+                self.hold_unconfirmed = False
             return result
         if tool=='enable_robot':
             self._wait_for_fresh_telemetry()
@@ -209,6 +275,8 @@ class RobotTools(Node):
             return result
         if tool=='set_gripper_opening_mm':return self.set_opening(arguments['opening_mm'])
         if tool=='move_joints':return self.move_joints(arguments)
+        if tool=='move_cartesian_relative':return self.move_cartesian_relative(arguments)
+        if tool=='rotate_cartesian_relative':return self.rotate_cartesian_relative(arguments)
         if tool=='move_to_pose':
             q=self.ik(arguments)
             return self.move_joints({'positions_rad':q,'duration_s':arguments.get('duration_s',2)})
@@ -226,15 +294,65 @@ class RobotTools(Node):
         if tool=='grasp':return self._call_grasp()
         raise ValueError(f'未知工具: {tool}')
 
+    def _web_tasks_ready(self) -> bool:
+        return (
+            self._task_heartbeat.service_is_ready()
+            and self._manipulate.server_is_ready()
+            and self._pick.server_is_ready()
+        )
+
     def prepare(self, tool):
-        if not self._autostart or tool in ('diagnose_ros', 'list_placement_targets', 'stop', 'disable_robot',
-                                         'gravity_compensation_stop', 'record_stop', 'record_clear'):
+        if not self._autostart or tool in ('diagnose_ros', 'stop', 'disable_robot',
+                                           'gravity_compensation_stop', 'record_stop', 'record_clear'):
             return
-        if tool in ('enable_robot', 'detect_blocks', 'move_joints', 'move_to_pose',
+        if tool == 'list_placement_targets':
+            self._startup.ensure('web_tasks', self._task_heartbeat.service_is_ready)
+            return
+        if tool in ('detect_blocks', 'pick_color', 'pick_and_place', 'stack_blocks'):
+            self._start_vision()
+        if tool in ('enable_robot', 'ik_check', 'detect_blocks', 'move_joints', 'move_to_pose', 'get_end_pose', 'move_cartesian_relative', 'rotate_cartesian_relative',
                     'safe_home', 'return_ready', 'record_replay', 'pick_color', 'place_object', 'pick_and_place', 'stack_blocks'):
             self._startup.ensure('moveit', self._validity.service_is_ready)
         self._startup.ensure('driver', self._triggers['enable_robot'].service_is_ready)
         self._spin_until(self._telemetry_is_fresh, 10, '驱动已启动但未收到新鲜关节/电机反馈')
+        if tool in ('pick_color', 'place_object', 'pick_and_place', 'stack_blocks'):
+            self._startup.ensure('web_tasks', self._web_tasks_ready)
+            self._wait_web_tasks_synced()
+
+    def _wait_web_tasks_synced(self, timeout_s: float = 10.0) -> None:
+        """Wait for a freshly started web_tasks node to discover driver and MoveIt."""
+        deadline = time.monotonic() + timeout_s
+        last_status = None
+        last_error = None
+        while rclpy.ok():
+            if self.cancel_event is not None and self.cancel_event.is_set():
+                raise RuntimeError('AI execution cancelled')
+            try:
+                resp = self._call_service(
+                    self._task_heartbeat,
+                    WebTeachCommand.Request(command='status'),
+                    'web_tasks status',
+                    timeout_s=2.0,
+                    monitor_motion=False,
+                )
+                status = json.loads(resp.status_json)
+                last_status = status
+                last_error = None
+                if status.get('driver_ready') and status.get('moveit_ready'):
+                    return
+            except Exception as exc:
+                last_error = exc
+            if time.monotonic() >= deadline:
+                if last_status is not None:
+                    raise RuntimeError(
+                        f"web_tasks 等待驱动/MoveIt 就绪超时（{timeout_s:.0f}s）: "
+                        f"driver_ready={last_status.get('driver_ready')}, "
+                        f"moveit_ready={last_status.get('moveit_ready')}"
+                    )
+                detail = f': {last_error}' if last_error is not None else ''
+                raise RuntimeError(f'web_tasks 状态查询超时（{timeout_s:.0f}s）{detail}')
+            time.sleep(0.1)
+        raise RuntimeError('ROS 已停止，web_tasks 未完成就绪同步')
 
     def poll(self):
         for _ in range(16):self._spin_once(timeout_sec=0)
@@ -242,129 +360,140 @@ class RobotTools(Node):
             self._recording=False
             raise RuntimeError('记录反馈过期；录制已停止')
 
-    def _on_detections(self,message):
-        try:
-            body=json.loads(message.data)
-            if not isinstance(body,dict):return
-            self._detections=body;self._detection_received=time.monotonic()
-            if body.get('calibration_status') != 'CALIBRATED_STATIONARY':
-                self._detection_history.clear()
-            elif isinstance(body.get('detections'), list):
-                self._detection_history.append(body)
-        except (ValueError,TypeError):pass
-
-    def _start_vision(self):
-        with self._vision_lock:
-            if self.count_publishers(self._vision_topic) or self._vision_process is not None:
-                return
-            try:
-                prefix = Path(get_package_prefix('zekeep_shadow'))
-            except PackageNotFoundError as exc:
-                raise RuntimeError('自动感知需要已构建并 source 的 zekeep_shadow 包') from exc
-            workspace = os.environ.get('ZKEEP_WS')
-            if not workspace:
-                workspace = next((p for p in prefix.parents if (p/'src/zekeep_grasp/config/default.yaml').is_file()), None)
-            if workspace is None:
-                raise RuntimeError('无法定位感知工作区；请设置 ZKEEP_WS')
-            workspace = Path(workspace).expanduser().resolve()
-            python = Path(os.environ.get('ZKEEP_VISION_PYTHON', str(Path(os.environ.get('ZKEEP_MINIFORGE_DIR', str(Path.home() / 'miniforge3'))) / 'envs/rebotarm/bin/python'))).expanduser()
-            entry = prefix/'lib/zekeep_shadow/web_vision'
-            if not python.is_file() or not os.access(python, os.X_OK) or not entry.is_file():
-                raise RuntimeError('视觉 Python 或 web_vision 不可用；检查 ZKEEP_VISION_PYTHON 和 zekeep_shadow 构建')
-            directory = Path.home()/'.local/share/zekeep'
-            directory.mkdir(parents=True, exist_ok=True)
-            lock = (directory/'llm_vision.lock').open('a+b')
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                lock.close()
-                return  # Another assistant is already starting the same camera.
-            self._vision_file_lock = lock
-            try:
-                self._vision_log = tempfile.TemporaryFile()
-                # Reset SDK ABI paths, then load only ROS and this workspace for vision.
-                command = ('set -e; unset PYTHONPATH PYTHONHOME LD_LIBRARY_PATH PYTHONNOUSERSITE; '
-                           'source /opt/ros/humble/setup.bash; source "$1/install/setup.bash"; '
-                           'exec "$2" "$3" --ros-args -p "perception_root:=$1/src/zekeep_grasp" '
-                           '-p "namespace:=$4" -p grasp_backend:=yolo-graspnet')
-                env = os.environ.copy()
-                for name in ('ZKEEP_LLM_API_KEY', 'ZKEEP_VLM_API_KEY'):
-                    env.pop(name, None)
-                self._vision_process = subprocess.Popen(
-                    ['/bin/bash', '-c', command, 'zekeep-vision', str(workspace), str(python), str(entry), self._vision_namespace],
-                    env=env, stdout=self._vision_log, stderr=subprocess.STDOUT,
-                )
-                self.get_logger().info('正在自动启动相机/YOLO 感知；首次加载最多等待 45 秒')
-            except Exception:
-                self._stop_vision()
-                raise
-
-    def _stop_vision(self):
-        if self._vision_process is not None:
-            if self._vision_process.poll() is None:
-                self._vision_process.send_signal(signal.SIGINT)
-                try:
-                    self._vision_process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    self._vision_process.kill()
-                    self._vision_process.wait(timeout=3)
-            self._vision_process = None
-        for name in ('_vision_log', '_vision_file_lock'):
-            value = getattr(self, name)
-            if value is not None:
-                value.close()
-                setattr(self, name, None)
-
-    def _vision_ready(self):
-        with self._vision_lock:
-            if self._vision_process is not None and self._vision_process.poll() is not None:
-                self._vision_log.seek(0, os.SEEK_END)
-                self._vision_log.seek(max(0, self._vision_log.tell()-4096))
-                detail = self._vision_log.read().decode(errors='replace').strip()
-                self._stop_vision()
-                raise RuntimeError(f'相机/感知启动失败: {detail}')
-            return (self._detections is not None and time.monotonic()-self._detection_received <= 1
-                    and self._detections.get('calibration_status') != 'LOADING_YOLO_GRASPNET')
-
-    def detect_blocks(self):
-        deadline=time.monotonic()+WINDOW_S
-        self._spin_until(lambda: time.monotonic() >= deadline, WINDOW_S+1, '检测观测窗口超时')
-        if not self._vision_ready():
-            self._start_vision()
-            self._spin_until(self._vision_ready, 45, '相机/感知未在 45 秒内产生检测；检查相机占用和视觉环境')
-            deadline=time.monotonic()+WINDOW_S
-            self._spin_until(lambda: time.monotonic() >= deadline, WINDOW_S+1, '检测观测窗口超时')
-        with self._spin_lock:
-            body=self._detections
-            frames=tuple(self._detection_history)
-        if not body or time.monotonic()-self._detection_received>1:raise RuntimeError('没有新鲜物块检测；需启动相机/感知后端')
-        stamp=body.get('stamp',{})
-        age=self.get_clock().now().nanoseconds/1e9-(stamp.get('sec',0)+stamp.get('nanosec',0)/1e9)
-        if not 0<=age<=1 or body.get('calibration_status')!='CALIBRATED_STATIONARY':
-            raise RuntimeError(f"检测过期或标定/静止状态无效: {body.get('calibration_status')}；检测年龄 {age:.2f} 秒")
-        targets=body.get('detections',[])
-        if not isinstance(targets,list):raise RuntimeError('检测数据格式无效')
-        observations=recent_observations(frames, self.get_clock().now().nanoseconds/1e9, body.get('calibration_identity'))
-        return {'frame_id':body.get('frame_id'),'detections':targets,'calibration_status':body['calibration_status'],
-                'observations':observations,'observation_window_s':WINDOW_S}
-
     def ik(self,arguments):
         self._wait_for_fresh_telemetry()
         pose=Pose();pose.position.x,pose.position.y,pose.position.z=map(float,arguments['position_m'])
-        r,p,y=[value/2 for value in arguments['rpy_rad']]
-        cr,cp,cy,sr,sp,sy=math.cos(r),math.cos(p),math.cos(y),math.sin(r),math.sin(p),math.sin(y)
-        pose.orientation.w=cr*cp*cy+sr*sp*sy;pose.orientation.x=sr*cp*cy-cr*sp*sy
-        pose.orientation.y=cr*sp*cy+sr*cp*sy;pose.orientation.z=cr*cp*sy-sr*sp*cy
+        pose.orientation.x,pose.orientation.y,pose.orientation.z,pose.orientation.w=rpy_quaternion(arguments['rpy_rad'])
         result=self._call_service(self._ik,MoveToPoseIK.Request(target_pose=pose),'ik_check',monitor_motion=False)
         if not result.success:raise RuntimeError(result.message or 'IK 失败；不执行近似解')
         return checked_joints(result.q_solution)
+
+    def _robot_state(self, positions):
+        state = RobotState()
+        state.is_diff = True
+        state.joint_state.name = JOINT_NAMES + ['gripper_joint', 'right_joint']
+        finger = float(self._positions.get('gripper_joint', .031))
+        state.joint_state.position = list(map(float, positions)) + [finger, finger]
+        return state
+
+    def _fk_pose(self, joints):
+        request = GetPositionFK.Request()
+        request.header.frame_id = 'base_link'
+        request.fk_link_names = ['link6']
+        request.robot_state = self._robot_state(joints)
+        response = self._call_service(self._fk, request, 'get_end_pose', monitor_motion=False)
+        if (response.error_code.val != MoveItErrorCodes.SUCCESS or len(response.pose_stamped) != 1
+                or response.pose_stamped[0].header.frame_id != 'base_link'):
+            raise RuntimeError(f'末端正运动学求解失败: code={response.error_code.val}')
+        pose = response.pose_stamped[0].pose
+        self._pose_data(pose)
+        return pose
+
+    @staticmethod
+    def _pose_data(pose):
+        position = [pose.position.x, pose.position.y, pose.position.z]
+        quaternion = [pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w]
+        if not all(math.isfinite(value) for value in position + quaternion) or abs(math.hypot(*quaternion) - 1.0) > .001:
+            raise RuntimeError('末端位姿反馈无效')
+        return {'frame_id': 'base_link', 'link_name': 'link6', 'position_m': position,
+                'rpy_rad': quaternion_rpy(quaternion), 'quaternion_xyzw': quaternion}
+
+    def get_end_pose(self):
+        self._wait_for_fresh_telemetry()
+        joints = [float(self._positions[name]) for name in JOINT_NAMES]
+        if not all(math.isfinite(value) for value in joints):
+            raise RuntimeError('关节反馈无效')
+        return self._pose_data(self._fk_pose(joints))
+
+    def move_cartesian_relative(self, arguments):
+        self._require_ready_status()
+        start = checked_joints([self._positions[name] for name in JOINT_NAMES])
+        pose = self._fk_pose(start)
+        origin = self._pose_data(pose)
+        target = copy.deepcopy(pose)
+        position = [value+offset for value, offset in zip(origin['position_m'], arguments['delta_m'])]
+        target.position.x, target.position.y, target.position.z = position
+        self._execute_cartesian_path(start, target, arguments.get('duration_s', 2.0), 'move_cartesian_relative')
+        try:
+            observed = self.get_end_pose()
+        except (RuntimeError, TimeoutError, ValueError) as exc:
+            return f'笛卡尔直线运动已完成；末端反馈查询失败: {exc}'
+        actual_delta = [b-a for a,b in zip(origin['position_m'], observed['position_m'])]
+        return json.dumps({'requested_delta_m': arguments['delta_m'], 'actual_delta_m': actual_delta,
+                           'end_pose': observed}, ensure_ascii=False)
+
+    def rotate_cartesian_relative(self, arguments):
+        self._require_ready_status()
+        start = checked_joints([self._positions[name] for name in JOINT_NAMES])
+        pose = self._fk_pose(start)
+        origin = self._pose_data(pose)
+        frame = arguments.get('frame', 'base_link')
+        delta = rpy_quaternion(arguments['delta_rad'])
+        original = origin['quaternion_xyzw']
+        orientation = quaternion_product(delta, original) if frame == 'base_link' else quaternion_product(original, delta)
+        magnitude = math.hypot(*orientation)
+        target = copy.deepcopy(pose)
+        target.orientation.x, target.orientation.y, target.orientation.z, target.orientation.w = [v/magnitude for v in orientation]
+        self._execute_cartesian_path(start, target, arguments.get('duration_s', 2.0), 'rotate_cartesian_relative')
+        try:
+            observed = self.get_end_pose()
+        except (RuntimeError, TimeoutError, ValueError) as exc:
+            return f'末端相对旋转已完成；末端反馈查询失败: {exc}'
+        inverse = [-original[0], -original[1], -original[2], original[3]]
+        actual = observed['quaternion_xyzw']
+        difference = quaternion_product(actual, inverse) if frame == 'base_link' else quaternion_product(inverse, actual)
+        return json.dumps({'frame': frame, 'requested_delta_rad': arguments['delta_rad'],
+                           'actual_delta_rad': quaternion_rpy(difference), 'end_pose': observed}, ensure_ascii=False)
+
+    def _execute_cartesian_path(self, start, target, duration, label):
+        expected = self._pose_data(target)
+        validate_arguments('move_to_pose', {'position_m': expected['position_m'], 'rpy_rad': expected['rpy_rad']})
+        request = GetCartesianPath.Request()
+        request.header.frame_id = 'base_link'
+        request.start_state = self._robot_state(start)
+        request.group_name = 'arm'
+        request.link_name = 'link6'
+        request.waypoints = [target]
+        request.max_step = .003
+        request.revolute_jump_threshold = .25
+        request.avoid_collisions = True
+        response = self._call_service(self._cartesian, request, label)
+        if (response.error_code.val != MoveItErrorCodes.SUCCESS or not math.isfinite(response.fraction)
+                or response.fraction < 1.0 - 1e-6):
+            raise RuntimeError(f'笛卡尔路径规划未完整通过: code={response.error_code.val}, fraction={response.fraction:.3f}')
+        trajectory = response.solution.joint_trajectory
+        if sorted(trajectory.joint_names) != sorted(JOINT_NAMES):
+            raise RuntimeError('笛卡尔轨迹关节名称无效')
+        indices = [trajectory.joint_names.index(name) for name in JOINT_NAMES]
+        waypoints = [[point.positions[i] for i in indices] for point in trajectory.points]
+        segments = cartesian_joint_segments(start, waypoints, duration)
+        planned = self._pose_data(self._fk_pose(segments[-1][0]))
+        dot = abs(sum(a*b for a,b in zip(planned['quaternion_xyzw'], expected['quaternion_xyzw'])))
+        if math.dist(planned['position_m'], expected['position_m']) > .003 or dot < math.cos(.02 / 2):
+            raise RuntimeError('笛卡尔轨迹末端未达到目标位置或姿态')
+        self.collision_check(start, segments)
+        self._require_ready_status()
+        if max(abs(self._positions[name]-value) for name,value in zip(JOINT_NAMES,start)) > .003:
+            raise RuntimeError('机械臂在笛卡尔规划期间发生位移，请重试')
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names = JOINT_NAMES
+        elapsed = 0.0
+        for joints, duration in [(start, 0.0), *segments]:
+            elapsed += duration
+            point = JointTrajectoryPoint()
+            point.positions = joints
+            point.velocities = [0.0]*6
+            sec, nanosec = divmod(math.ceil(elapsed*1e9), 1_000_000_000)
+            point.time_from_start.sec, point.time_from_start.nanosec = sec, nanosec
+            goal.trajectory.points.append(point)
+        self.run_action(self._trajectory, goal, label, elapsed+10)
 
     def set_opening(self,millimeters):
         params=self._call_service(self._gripper_parameters,GetParameters.Request(names=['web_gripper_open_rad','web_gripper_close_rad','web_gripper_max_width_m']),
                                   'gripper parameters',monitor_motion=False)
         if len(params.values)!=3 or any(value.type!=3 for value in params.values):raise RuntimeError('夹爪标定参数不可用')
         opened,closed,width=[value.double_value for value in params.values]
-        if not all(math.isfinite(value) for value in (opened,closed,width)) or not 0<width<=.07 or opened<=closed or millimeters/1000>width:
+        if not all(math.isfinite(value) for value in (opened,closed,width)) or not 0<width<=.062 or opened<=closed or millimeters/1000>width:
             raise RuntimeError('夹爪映射/开口超出实际标定范围')
         result=self._call_service(self._set_gripper,SetGripper.Request(position=closed+(opened-closed)*millimeters/1000/width,max_effort=0.0),'gripper/set')
         if not result.success:raise RuntimeError('设置夹爪失败')
@@ -379,10 +508,7 @@ class RobotTools(Node):
                 q=[a+(b-a)*index/count for a,b in zip(previous,target)];key=tuple(round(v,6) for v in q)
                 if key in seen:continue
                 seen.add(key)
-                request=GetStateValidity.Request();request.group_name='arm';request.robot_state.joint_state.name=JOINT_NAMES+['gripper_joint','right_joint']
-                request.robot_state.is_diff=True  # Keep held-object geometry from the planning scene.
-                finger=float(self._positions.get('gripper_joint',.035))
-                request.robot_state.joint_state.position=q+[finger,finger]
+                request=GetStateValidity.Request();request.group_name='arm';request.robot_state=self._robot_state(q)
                 result=self._call_service(self._validity,request,'collision_check',monitor_motion=False)
                 if not result.valid:raise RuntimeError('碰撞检查失败；整个关节任务未发送')
             previous=target
@@ -402,7 +528,9 @@ class RobotTools(Node):
             if response.status!=4:
                 detail=getattr(result,'message','') or getattr(result,'error_string','') or f'Action status={response.status}'
                 raise RuntimeError(f'{label}: {detail}')
-            if getattr(result,'success',True) is not True or getattr(result,'error_code',0)!=0:raise RuntimeError(getattr(result,'message',getattr(result,'error_string','Action failed')))
+            if getattr(result,'success',True) is not True or getattr(result,'error_code',0)!=0:
+                detail = getattr(result, 'message', '') or getattr(result, 'error_string', '') or f'{label} failed (error_code={getattr(result, "error_code", "?")})'
+                raise RuntimeError(detail)
             return result
         except Exception:
             if sent is not None and handle is None:
@@ -435,7 +563,8 @@ class RobotTools(Node):
             self.collision_check([self._positions[name] for name in JOINT_NAMES],[(target,duration)])
             goal=FollowJointTrajectory.Goal();goal.trajectory.joint_names=JOINT_NAMES
             point=JointTrajectoryPoint();point.positions=target;point.velocities=[0.0]*6
-            point.time_from_start.sec=int(duration);point.time_from_start.nanosec=int((duration-int(duration))*1e9)
+            sec, nanosec = divmod(round(duration * 1e9), 1_000_000_000)
+            point.time_from_start.sec, point.time_from_start.nanosec = sec, nanosec
             goal.trajectory.points=[point];self.run_action(self._trajectory,goal,'move_joints',duration+10)
         return f'{len(segments)} joint segments completed; peak speed <= {MAX_SPEED:.2f} rad/s'
 
@@ -448,7 +577,7 @@ class RobotTools(Node):
         self.collision_check([self._positions[name] for name in JOINT_NAMES],[(checked_joints(point['positions']),2) for point in points])
         expected=[self._positions[name] for name in JOINT_NAMES];total=0.0;previous=0.0
         for point in points:
-            if point['width_m'] is not None and (not math.isfinite(point['width_m']) or not 0<=point['width_m']<=.07):raise RuntimeError('记录夹爪反馈无效')
+            if point['width_m'] is not None and (not math.isfinite(point['width_m']) or not 0<=point['width_m']<=.062):raise RuntimeError('记录夹爪反馈无效')
             segment=joint_segments(expected,{'positions_rad':point['positions'],'duration_s':min(60,max(.2,point['time']-previous))})[0]
             total+=segment[1]+(3 if point['width_m'] is not None else 0)
             expected=point['positions'];previous=point['time']
@@ -489,6 +618,31 @@ class RobotTools(Node):
         try:
             result=self.run_action(client,goal,label,600)
             return result.message
+        except RuntimeError as exc:
+            if not str(exc).endswith(' rejected'):
+                raise
+            hints = {
+                'WAITING_TARGET': 'web_tasks 没有收到有效视觉检测（检测过期或标定身份无效）',
+                'NOT_ENABLED': '机械臂未使能',
+                'WAITING_DRIVER': '驱动未就绪',
+                'WAITING_MOVEIT': 'MoveIt 未就绪',
+                'MOTION_NOT_AUTHORIZED': 'web_tasks 未授权运动',
+                'GEOMETRY_NOT_CONFIRMED': '抓取几何未确认',
+            }
+            try:
+                status_resp = self._call_service(
+                    self._task_heartbeat,
+                    WebTeachCommand.Request(command='status'),
+                    'web_tasks status',
+                    monitor_motion=False,
+                )
+                status = json.loads(status_resp.status_json)
+                readiness = status.get('grasp_readiness', 'UNKNOWN')
+                held = status.get('held_object', False)
+            except Exception:
+                raise exc
+            hint = hints.get(readiness, str(readiness))
+            raise RuntimeError(f'{label} 被拒绝: {hint} (readiness={readiness}, held={held})') from exc
         finally:self._delegated_busy=False
 
     def status_text(self) -> str:
@@ -503,11 +657,14 @@ class RobotTools(Node):
         )
 
     def _require_ready_status(self) -> None:
+        if getattr(self, 'hold_unconfirmed', False):
+            raise RuntimeError("上一轮运动的停止状态未确认，请先执行 stop 或 disable_robot 确认后再继续运动")
         self.poll()
         self._spin_until(lambda: self._status is not None, 3.0, "arm_status 不可用")
         self._wait_for_fresh_telemetry()
         status = self._status
-        self._require_live_telemetry()
+        # Ready-to-move requires every motor enabled, not just the driver.
+        self._require_live_telemetry(require_enabled=True)
         if not status.enabled or not status.control_loop_active:
             raise RuntimeError("机械臂未使能或控制循环未运行；LLM 不会自动使能")
         if status.error_codes:
@@ -537,17 +694,21 @@ class RobotTools(Node):
             )
         )
 
-    def _require_live_telemetry(self) -> None:
+    def _require_live_telemetry(self, *, require_enabled: bool = False) -> None:
         heartbeat_age = self._heartbeat_age()
         if heartbeat_age > 0.5:
             raise RuntimeError(f"joint_states 已过期: {heartbeat_age:.2f}s")
-        self._require_healthy_motors()
+        self._require_healthy_motors(require_enabled=require_enabled)
 
-    def _require_healthy_motors(self) -> None:
+    def _require_healthy_motors(self, *, require_enabled: bool = False) -> None:
+        # Startup/enable and shutdown checks tolerate disabled motors
+        # (require_enabled=False); ready-to-move and in-motion monitoring
+        # pass True so a single axis dropping to 0 is caught immediately.
         now = time.monotonic()
         missing = []
         stale = []
         faults = []
+        disabled = []
         for name in (f"joint{index}" for index in range(1, 7)):
             sample = self._motor_status.get(name)
             if sample is None:
@@ -557,12 +718,16 @@ class RobotTools(Node):
             # Damiao status low nibble: 0=disabled, 1=enabled; other values are faults.
             elif sample[0] not in (0, 1):
                 faults.append(f"{name}={sample[0]}")
+            elif require_enabled and sample[0] != 1:
+                disabled.append(name)
         if missing:
             raise RuntimeError(f"缺少电机状态: {missing}")
         if stale:
             raise RuntimeError(f"电机状态已过期: {stale}")
         if faults:
             raise RuntimeError(f"电机故障状态: {faults}")
+        if disabled:
+            raise RuntimeError(f"电机未使能: {disabled}")
 
     def _heartbeat_age(self) -> float:
         if self._joint_state_received <= 0.0:
@@ -576,10 +741,25 @@ class RobotTools(Node):
         )
         if not response.success:
             raise RuntimeError(response.message or f"{name} 失败")
+        if name == "enable_robot":
+            try:
+                self._spin_until(
+                    lambda: self._telemetry_is_fresh() and self._status is not None
+                    and self._status.enabled and self._status.control_loop_active
+                    and not self._status.error_codes and self._status.state_machine == "IDLE"
+                    and all(self._motor_status[joint][0] == 1 for joint in JOINT_NAMES),
+                    3.0, "使能后未确认全部关节电机已使能", check_cancel=True,
+                )
+                self._require_live_telemetry(require_enabled=True)
+            except Exception:
+                self.stop_best_effort()
+                raise
         return response.message or f"{name} 成功"
 
     def _call_service(self, client, request, label: str, timeout_s: float = 10.0, *, monitor_motion=True):
-        if monitor_motion and label not in ('stop','disable_robot','gravity_compensation_stop') and self.cancel_event is not None and self.cancel_event.is_set():
+        # Stop and disable must finish even when motor telemetry is unavailable.
+        monitor_motion = monitor_motion and label not in ('stop', 'disable_robot')
+        if monitor_motion and label != 'gravity_compensation_stop' and self.cancel_event is not None and self.cancel_event.is_set():
             raise RuntimeError('execution cancelled before service')
         if not client.wait_for_service(timeout_sec=3.0):
             raise RuntimeError(f"ROS 服务不可用: {label}")
@@ -589,10 +769,11 @@ class RobotTools(Node):
                 future.done,
                 timeout_s,
                 f"ROS 服务超时: {label}",
-                monitor_motion=monitor_motion and label != "stop",
+                monitor_motion=monitor_motion,
+                require_enabled=label not in ("enable_robot", "gravity_compensation_start", "gravity_compensation_stop"),
             )
         except (KeyboardInterrupt, RuntimeError, TimeoutError):
-            if monitor_motion and label != "stop":
+            if monitor_motion:
                 self.stop_best_effort()
             raise
         response = future.result()
@@ -609,14 +790,18 @@ class RobotTools(Node):
         try:
             client = self._triggers["stop"]
             if not client.wait_for_service(timeout_sec=1.0):
+                self.hold_unconfirmed = True
+                self.get_logger().error("紧急停止服务不可用，停止状态未确认")
                 return
             future = client.call_async(Trigger.Request())
             self._spin_until(future.done, 3.0, "stop 超时")
             response = future.result()
             if response is None or not response.success:
                 message = response.message if response is not None else "无响应"
+                self.hold_unconfirmed = True
                 self.get_logger().error(f"紧急停止请求失败: {message}")
         except Exception as exc:
+            self.hold_unconfirmed = True
             self.get_logger().error(f"紧急停止请求失败: {exc}")
 
     def _spin_until(
@@ -626,6 +811,8 @@ class RobotTools(Node):
         message: str,
         *,
         monitor_motion: bool = False,
+        check_cancel: bool = False,
+        require_enabled: bool = True,
     ) -> None:
         deadline = time.monotonic() + timeout_s
         while rclpy.ok() and not predicate():
@@ -636,9 +823,11 @@ class RobotTools(Node):
             if time.monotonic() >= deadline:
                 raise TimeoutError(message)
             self._spin_once(timeout_sec=0.05)
+            if (monitor_motion or check_cancel) and self.cancel_event is not None and self.cancel_event.is_set():
+                raise RuntimeError("AI execution cancelled; hold requested" if monitor_motion else "AI execution cancelled")
             if monitor_motion:
-                if self.cancel_event is not None and self.cancel_event.is_set():
-                    raise RuntimeError("AI execution cancelled; hold requested")
-                self._require_live_telemetry()
+                # In-motion watchdog: any axis losing enable aborts the
+                # wait, and callers route that into their stop path.
+                self._require_live_telemetry(require_enabled=require_enabled)
         if not predicate():
             raise RuntimeError("ROS 已停止")

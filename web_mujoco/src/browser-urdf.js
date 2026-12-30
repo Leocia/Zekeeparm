@@ -123,7 +123,7 @@ export function convertBrowserUrdf(text, sceneXml, source) {
     const limit = child(joint, 'limit');
     const [lo, hi, effort, velocity] = ['lower', 'upper', 'effort', 'velocity'].map(key => attribute(limit, key)[0]);
     requireValue(lo < hi && effort > 0 && velocity > 0, `${name}: 无效限位、力矩或速度`);
-    requireValue(!name.includes('gripper') && name !== 'right_joint' || lo === 0 && hi === .035, '当前夹爪控制要求单指范围为 0–35 mm');
+    requireValue(!name.includes('gripper') && name !== 'right_joint' || lo === 0 && hi === .031, '当前夹爪控制要求单指范围为 0–31 mm');
     const home = config.homePose[name];
     requireValue(home === undefined || home >= lo && home <= hi, `${name}: URDF 限位必须包含 ready_pose (${home} rad)`);
     const axis = attribute(child(joint, 'axis'), 'xyz', 3);

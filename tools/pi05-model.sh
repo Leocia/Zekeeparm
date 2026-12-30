@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
 workspace_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-package_dir="$workspace_dir/src/zekeep_embodied"
-config="$package_dir/configs/record.yaml"
+openpi_dir="$workspace_dir/third_party/openpi"
+source "$workspace_dir/tools/environment.sh"
+
 command="${1:-help}"
 if (($#)); then shift; fi
 
@@ -10,82 +12,248 @@ usage() {
     cat <<'HELP'
 用法：./tools/pi05-model.sh <子命令> [参数]
 
-  doctor                         检查共用 LeRobot 环境、基础权重是否存在及 CUDA；不加载模型
-  export RAW_DIR --repo-id local/新数据集 [--fps 10]  导出共用 v3
-  check --repo-id local/新数据集
-  stats --repo-id local/新数据集
-  train --repo-id local/新数据集 --exp-name 新实验 --num-train-steps 1000
-                                 VLM LoRA + Action Expert 全量；不量化基础权重
-  predict --repo-id local/新数据集 --exp-name 新实验 [--frame-index 0] [--output FILE.json]
-  serve --repo-id local/新数据集 --exp-name 新实验
-  shadow --repo-id local/新数据集 --exp-name 新实验 [--save-preview FILE.json]
-  execute --repo-id local/新数据集 --exp-name 新实验
-  joy [ROS 参数]                 手柄调试兼容入口；模型执行无需启动
-  replay FILE.json               回放 shadow 保存的预测；不连接实机
-  rviz                           打开预测回放专用 RViz
+基于 OpenPI (JAX) + 纯 Python SDK (zekeeparm_SDK) 的 π0 / π0.5 训练、评估与真机推理入口。
+环境安装：bash tools/install_optional.sh openpi
 
-export、check、stats、train 在云端模型环境运行；serve、shadow、execute 用于本地验证。
-execute 输入 MOVE 确认后全局按住 m 运动、松开暂停；需本机 X11 桌面，不自动使能。
-driver 使用 ./tools/collect.sh driver。
-check/stats/train/predict/serve 可加 --dataset-root 指向已有 ACT 的 v3 train 目录，无须再次导出。
-当前训练仅在结束时保存 LoRA、完整动作专家和动作头，不支持断点续训。
-详细步骤：src/zekeep_embodied/docs/pi05-entry.md
+子命令：
+  doctor
+      检查 OpenPI Python 3.11 环境、uv、JAX/CUDA、zekeeparm_SDK 与配置文件；不连接真机。
+
+  convert SOURCE_DIR --repo-id openpi/<数据集名> [--fps 10] [--task "任务描述"]
+      将 HDF5、原始数采目录或已有 LeRobot v3 目录转换为 OpenPI LeRobot v2.1。
+      自动将电机角度 (deg) 转换为电机弧度 (rad)，并映射 global->cam_high、wrist->cam_right_wrist。
+      (别名：export)
+
+  stats [--config-name pi05_base_full_zekeep] [--repo-id openpi/<数据集名>]
+      计算归一化统计量，输出 assets/<config>/<repo_id>/norm_stats.json。
+
+  train [--config-name pi05_base_full_zekeep] --exp-name <实验名> [--data.repo-id openpi/<数据集名>] [其他 train.py 参数]
+      启动 OpenPI 全参微调（建议在 AutoDL 云端 GPU 上先 source third_party/openpi/scripts/set_env.sh 后执行）。
+
+  eval-dataset --policy.dir <checkpoint目录> [--policy.config pi05_base_full_zekeep] [--repo-id openpi/<数据集名>] [--episode-idx 0] [--output eval_dataset.png]
+      在数据集上离线评估并生成 Ground Truth vs Predicted 对比曲线图。
+
+  eval-real --policy.dir <checkpoint目录> [--policy.config pi05_base_full_zekeep] [--default-prompt "任务描述"] [--camera-type zekeep|v4l2|orbbec]
+      纯 Python SDK 同步真机推理（直连 zekeeparm_SDK，不经过 ROS 2；Ctrl+C 安全断开）。
+
+  serve --policy.dir <checkpoint目录> [--policy.config pi05_rtc_inference_zekeep] [--port 8000]
+      启动 OpenPI RTC WebSocket 策略服务端（供 rtc 客户端连接）。
+
+  rtc [--prompt "任务描述"] [--host 127.0.0.1] [--port 8000] [--camera_type zekeep|v4l2|orbbec] [--control_frequency 10]
+      启动纯 Python SDK RTC 异步推理客户端（高频插值控制 + 后台异步推理；Ctrl+C 安全断开）。
+
+  bind-cameras
+      （可选）运行 V4L2 相机 udev 规则绑定脚本，生成 /dev/cam_high、/dev/cam_right_wrist。
+
+详细步骤：src/zekeep_embodied/docs/pi05.md
 HELP
 }
 
-require_option() {
-    local option="$1" argument
-    shift
-    for argument in "$@"; do
-        case "$argument" in
-            -h|--help) return ;;
-            "$option"|"$option"=*) return ;;
-        esac
-    done
-    printf '缺少 %s；请显式选择新数据集、实验或训练步数。\n' "$option" >&2
-    exit 2
+openpi_uv() {
+    local forge="${ZKEEP_MINIFORGE_DIR:-$HOME/miniforge3}"
+    local openpi_env="${OPENPI_CONDA_ENV:-$forge/envs/openpi}"
+    if [[ -d "$openpi_env/bin" ]]; then
+        export PATH="$openpi_env/bin:$PATH"
+        if [[ -d "$openpi_env/lib" ]]; then
+            export LD_LIBRARY_PATH="$openpi_env/lib:${LD_LIBRARY_PATH:-}"
+        fi
+    fi
+    command -v uv >/dev/null || {
+        printf '未找到 uv；请先运行：bash tools/install_optional.sh openpi\n' >&2
+        exit 1
+    }
+    (cd "$openpi_dir" && uv "$@")
 }
 
-export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-1}"
-export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
-export HF_DATASETS_CACHE="${HF_DATASETS_CACHE:-$workspace_dir/data/openpi/cache/huggingface_datasets}"
+has_option() {
+    local opt="$1" arg
+    shift
+    for arg in "$@"; do
+        case "$arg" in
+            "$opt"|"$opt"=*) return 0 ;;
+        esac
+    done
+    return 1
+}
+
+resolve_path_args() {
+    local caller_pwd="$1"
+    shift
+    RESOLVED_ARGS=()
+    local opt val
+    while (($#)); do
+        case "$1" in
+            --policy.dir|--config.source-dir|--output|--hw-yaml|--record-config)
+                opt="$1"
+                val="${2:-}"
+                if [[ -n "$val" && "$val" != /* && "$val" != ~* && ! -e "$openpi_dir/$val" ]]; then
+                    val="$caller_pwd/$val"
+                fi
+                RESOLVED_ARGS+=("$opt" "$val")
+                shift 2 || shift
+                ;;
+            --policy.dir=*|--config.source-dir=*|--output=*|--hw-yaml=*|--record-config=*)
+                opt="${1%%=*}"
+                val="${1#*=}"
+                if [[ -n "$val" && "$val" != /* && "$val" != ~* && ! -e "$openpi_dir/$val" ]]; then
+                    val="$caller_pwd/$val"
+                fi
+                RESOLVED_ARGS+=("$opt=$val")
+                shift
+                ;;
+            *)
+                RESOLVED_ARGS+=("$1")
+                shift
+                ;;
+        esac
+    done
+}
 
 case "$command" in
-    help|-h|--help) usage ;;
+    help|-h|--help)
+        usage
+        ;;
     doctor)
-        exec bash "$package_dir/tools/run_pi05.sh" -m zekeep_embodied.pi05 doctor "$@"
+        [[ -d "$openpi_dir" ]] || { printf '缺少 %s\n' "$openpi_dir" >&2; exit 1; }
+        openpi_uv run --no-sync python -c '
+import json, pathlib, sys
+info = {"python": sys.version.split()[0], "executable": sys.executable}
+for mod in ("openpi", "openpi_client", "jax", "lerobot", "zekeeparm_SDK", "cv2", "yaml"):
+    try:
+        __import__(mod)
+        info[mod] = "ok"
+    except Exception as exc:
+        info[mod] = f"error: {exc}"
+try:
+    import jax
+    info["jax_devices"] = [str(d) for d in jax.devices()]
+except Exception as exc:
+    info["jax_devices"] = f"error: {exc}"
+root = pathlib.Path(".").resolve().parents[1]
+info["record_yaml_exists"] = (root / "src/zekeep_embodied/configs/record.yaml").is_file()
+info["hardware_yaml_exists"] = (root / "src/zekeep_bringup/config/zekeep_hardware.yaml").is_file()
+print(json.dumps(info, ensure_ascii=False, indent=2))
+'
         ;;
-    joy|rviz)
-        set +u
-        source "$workspace_dir/tools/activate_ros.sh"
-        set -u
-        case "$command" in
-            joy) exec ros2 run joy joy_node --ros-args -p deadzone:=0.05 -p autorepeat_rate:=20.0 "$@" ;;
-            rviz) exec ros2 launch "$package_dir/tools/pi05_preview.launch.py" "$@" ;;
-        esac
+    convert|export)
+        if [[ $# -eq 0 || "$1" == "-h" || "$1" == "--help" ]]; then
+            openpi_uv run --no-sync examples/zekeeparm/convert_zekeep_to_lerobot.py --help
+            exit 0
+        fi
+        src_dir=""
+        if [[ "$1" != --* ]]; then
+            src_dir="$1"
+            if [[ "$src_dir" != /* && "$src_dir" != ~* && ! -e "$openpi_dir/$src_dir" ]]; then
+                src_dir="$PWD/$src_dir"
+            fi
+            shift
+        fi
+        args=()
+        if [[ -n "$src_dir" ]]; then
+            args+=(--config.source-dir "$src_dir")
+        fi
+        while (($#)); do
+            case "$1" in
+                --repo-id) args+=(--config.repo-id "$2"); shift 2 ;;
+                --repo-id=*) args+=(--config.repo-id "${1#*=}"); shift ;;
+                --fps) args+=(--config.fps "$2"); shift 2 ;;
+                --fps=*) args+=(--config.fps "${1#*=}"); shift ;;
+                --task) args+=(--config.task "$2"); shift 2 ;;
+                --task=*) args+=(--config.task "${1#*=}"); shift ;;
+                --input-units) args+=(--config.input-units "$2"); shift 2 ;;
+                --input-units=*) args+=(--config.input-units "${1#*=}"); shift ;;
+                --allow-simulated) args+=(--config.allow-simulated); shift ;;
+                *) args+=("$1"); shift ;;
+            esac
+        done
+        resolve_path_args "$PWD" "${args[@]}"
+        openpi_uv run --no-sync examples/zekeeparm/convert_zekeep_to_lerobot.py "${RESOLVED_ARGS[@]}"
         ;;
-    export|check|stats|train|predict|serve|shadow|execute)
-        require_option --repo-id "$@"
-        case "$command" in
-            train|predict|serve|shadow|execute) require_option --exp-name "$@" ;;
-        esac
-        case "$command" in
-            train)
-                require_option --num-train-steps "$@"
-                exec bash "$package_dir/tools/run_pi05.sh" -m zekeep_embodied.pi05 train-lora "$@"
-                ;;
-            serve)
-                exec bash "$package_dir/tools/run_pi05.sh" -m zekeep_embodied.pi05_policy_server "$@"
-                ;;
-            shadow|execute)
-                exec bash "$package_dir/tools/run_ros.sh" -m zekeep_embodied.pi05_runtime \
-                    --config "$config" "--$command" "$@"
-                ;;
-            *) exec bash "$package_dir/tools/run_pi05.sh" -m zekeep_embodied.pi05 "$command" "$@" ;;
-        esac
+    stats)
+        args=()
+        if ! has_option --config-name "$@" && ! has_option --help "$@" && ! has_option -h "$@"; then
+            args+=(--config-name "${CONFIG_NAME:-pi05_base_full_zekeep}")
+        fi
+        openpi_uv run --no-sync scripts/compute_norm_stats.py "${args[@]}" "$@"
         ;;
-    replay)
-        exec bash "$package_dir/tools/run_ros.sh" -m zekeep_embodied.pi05_preview "$@"
+    train)
+        if [[ $# -eq 0 || "$1" == "-h" || "$1" == "--help" ]]; then
+            openpi_uv run --no-sync scripts/train.py --help
+            exit 0
+        fi
+        config_name="${CONFIG_NAME:-pi05_base_full_zekeep}"
+        if [[ "$1" != --* ]]; then
+            config_name="$1"
+            shift
+        else
+            new_args=()
+            while (($#)); do
+                case "$1" in
+                    --config-name) config_name="$2"; shift 2 ;;
+                    --config-name=*) config_name="${1#*=}"; shift ;;
+                    *) new_args+=("$1"); shift ;;
+                esac
+            done
+            set -- "${new_args[@]}"
+        fi
+        export XLA_PYTHON_CLIENT_MEM_FRACTION="${XLA_PYTHON_CLIENT_MEM_FRACTION:-0.9}"
+        openpi_uv run --no-sync scripts/train.py "$config_name" "$@"
         ;;
-    *) printf '未知子命令：%s\n' "$command" >&2; usage >&2; exit 2 ;;
+    eval-dataset)
+        if [[ $# -eq 0 || "$1" == "-h" || "$1" == "--help" ]]; then
+            openpi_uv run --no-sync scripts/eval_dataset.py --help
+            exit 0
+        fi
+        resolve_path_args "$PWD" "$@"
+        extra=()
+        if ! has_option --policy.config "${RESOLVED_ARGS[@]}"; then
+            extra+=(--policy.config "${CONFIG_NAME:-pi05_base_full_zekeep}")
+        fi
+        openpi_uv run --no-sync scripts/eval_dataset.py policy:checkpoint "${extra[@]}" "${RESOLVED_ARGS[@]}"
+        ;;
+    eval-real)
+        if [[ $# -eq 0 || "$1" == "-h" || "$1" == "--help" ]]; then
+            openpi_uv run --no-sync scripts/inference_python/eval_real_robot.py --help
+            exit 0
+        fi
+        resolve_path_args "$PWD" "$@"
+        pre_args=()
+        if ! has_option --robot-type "${RESOLVED_ARGS[@]}"; then pre_args+=(--robot-type zekeep); fi
+        if ! has_option --camera-type "${RESOLVED_ARGS[@]}"; then pre_args+=(--camera-type zekeep); fi
+        if ! has_option --control-frequency "${RESOLVED_ARGS[@]}"; then pre_args+=(--control-frequency "${CONTROL_FREQUENCY:-10}"); fi
+        post_args=()
+        if ! has_option --policy.config "${RESOLVED_ARGS[@]}"; then
+            post_args+=(--policy.config "${CONFIG_NAME:-pi05_base_full_zekeep}")
+        fi
+        openpi_uv run --no-sync scripts/inference_python/eval_real_robot.py "${pre_args[@]}" policy:checkpoint "${post_args[@]}" "${RESOLVED_ARGS[@]}"
+        ;;
+    serve)
+        if [[ $# -eq 0 || "$1" == "-h" || "$1" == "--help" ]]; then
+            openpi_uv run --no-sync scripts/serve_policy.py --help
+            exit 0
+        fi
+        resolve_path_args "$PWD" "$@"
+        pre_args=()
+        if ! has_option --port "${RESOLVED_ARGS[@]}"; then pre_args+=(--port "${PORT:-8000}"); fi
+        post_args=()
+        if ! has_option --policy.config "${RESOLVED_ARGS[@]}"; then
+            post_args+=(--policy.config "${CONFIG_NAME:-pi05_rtc_inference_zekeep}")
+        fi
+        openpi_uv run --no-sync scripts/serve_policy.py "${pre_args[@]}" policy:checkpoint "${post_args[@]}" "${RESOLVED_ARGS[@]}"
+        ;;
+    rtc)
+        if has_option --help "$@" || has_option -h "$@"; then
+            openpi_uv run --no-sync python scripts/inference_python/y1_openpi_inference_rtc.py --help
+            exit 0
+        fi
+        exec bash "$openpi_dir/scripts/inference_python/zekeep_inference_rtc.sh" "$@"
+        ;;
+    bind-cameras)
+        sudo env "PATH=$PATH" bash -c "cd '$openpi_dir' && uv run --no-sync scripts/inference_python/utils/set_v4l2_camera_rules.py"
+        ;;
+    *)
+        printf '未知子命令：%s\n' "$command" >&2
+        usage >&2
+        exit 2
+        ;;
 esac

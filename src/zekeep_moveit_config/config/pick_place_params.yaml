@@ -76,7 +76,7 @@ pick_and_place_node:
       joint_name: gripper_joint
       open_named_target: open
       close_named_target: closed
-      open_position: 0.035
+      open_position: 0.031
       close_position: 0.0
       hardware_open_position: 1.30
       hardware_close_position: 0.0

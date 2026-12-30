@@ -38,6 +38,11 @@ class TeachConfig:
     duplicate_point_distance_rad: float = 0.01
     path_minimum_distance_rad: float = 0.002
     replay_max_velocity_rad_s: float = 0.10
+    replay_use_recorded_timing: bool = True
+    recorded_replay_max_velocity_rad_s: float = 1.0
+    replay_max_acceleration_rad_s2: float = 10.0
+    replay_smoothing_time_s: float = 0.05
+    replay_max_smoothing_deviation_rad: float = 0.01
     minimum_segment_s: float = 0.05
     settle_position_tolerance_rad: float = 0.005
     waypoint_position_tolerance_rad: float = 0.005
@@ -211,18 +216,38 @@ class RosTeachRobot:
             self._finish_replay(TeachState.POINT_REPLAY)
 
     def replay_path(self) -> None:
-        """Simplify, retime, and replay the recorded continuous path."""
+        """Replay captured timing and pauses with bounded Hermite interpolation."""
         with self._lock:
-            simplified = simplify_path(
-                tuple(self.session.path),
-                minimum_distance_rad=self.config.path_minimum_distance_rad,
-            )
+            # Distance-only simplification would delete stationary pause samples.
+            if self.config.replay_use_recorded_timing:
+                simplified = list(self.session.path)
+            else:
+                simplified = simplify_path(
+                    tuple(self.session.path),
+                    minimum_distance_rad=self.config.path_minimum_distance_rad,
+                )
         if len(simplified) < 2:
             raise RuntimeError("continuous replay requires at least two path samples")
         retimed = retime_path(
             simplified,
-            max_velocity_rad_s=self.config.replay_max_velocity_rad_s,
+            max_velocity_rad_s=(self.config.recorded_replay_max_velocity_rad_s
+                               if self.config.replay_use_recorded_timing
+                               else self.config.replay_max_velocity_rad_s),
             minimum_segment_s=self.config.minimum_segment_s,
+            preserve_timing=self.config.replay_use_recorded_timing,
+            max_acceleration_rad_s2=self.config.replay_max_acceleration_rad_s2,
+            smoothing_time_s=(self.config.replay_smoothing_time_s
+                              if self.config.replay_use_recorded_timing else 0.0),
+            max_smoothing_deviation_rad=self.config.replay_max_smoothing_deviation_rad,
+        )
+        captured_duration = simplified[-1].captured_s - simplified[0].captured_s
+        print(
+            f"[Replay] recorded {captured_duration:.3f}s, "
+            f"replay {retimed[-1].time_from_start_s:.3f}s, "
+            f"recorded timing={self.config.replay_use_recorded_timing}, "
+            f"scale={retimed[-1].time_from_start_s / captured_duration:.3f}x, "
+            f"max sample adjustment={max(float(np.max(np.abs(p.positions - s.positions))) for p, s in zip(retimed, simplified)):.5f}rad",
+            flush=True,
         )
         self._prepare_replay(TeachState.PATH_REPLAY)
         try:
@@ -230,7 +255,7 @@ class RosTeachRobot:
                 self._client.latest_sample().positions,
                 dtype=np.float64,
             )
-            first = simplified[0].positions
+            first = retimed[0].positions
             self._client.execute_direct_joint_target(
                 first,
                 duration_s=self._segment_duration_s(current, first),
@@ -244,7 +269,7 @@ class RosTeachRobot:
                 cancel_event=self._cancel_replay,
             )
             self._wait_for_settle(
-                simplified[-1].positions,
+                retimed[-1].positions,
                 position_tolerance_rad=(
                     self.config.waypoint_position_tolerance_rad
                 ),

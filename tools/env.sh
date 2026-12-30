@@ -33,10 +33,17 @@ case "$profile" in
   *)
     case "$profile" in
       vision) prefix="$(dirname -- "$(dirname -- "$ZKEEP_VISION_PYTHON")")" ;;
-      model|act) prefix="$(dirname -- "$(dirname -- "${LEROBOT_PYTHON:-${ACT_PYTHON:-$ZKEEP_MINIFORGE_DIR/envs/act/bin/python}}")")" ;;
+      model|act)
+        if [[ -z "${LEROBOT_PYTHON:-}${ACT_PYTHON:-}" && -x "$ZKEEP_WS/third_party/openpi/.venv/bin/python" ]]; then
+          ACT_PYTHON="$ZKEEP_WS/third_party/openpi/.venv/bin/python"
+        fi
+        prefix="$(dirname -- "$(dirname -- "${LEROBOT_PYTHON:-${ACT_PYTHON:-$ZKEEP_MINIFORGE_DIR/envs/act/bin/python}}")")" ;;
       teleop) prefix="$ZKEEP_MINIFORGE_DIR/envs/lerobot" ;;
       vla)
-        prefix="$(dirname -- "$(dirname -- "$EMBODIED_PYTHON")")"
+        if [[ -z "$EMBODIED_PYTHON" && -x "$ZKEEP_WS/third_party/openpi/.venv/bin/python" ]]; then
+          EMBODIED_PYTHON="$ZKEEP_WS/third_party/openpi/.venv/bin/python"
+        fi
+        prefix="$(dirname -- "$(dirname -- "${EMBODIED_PYTHON:-$ZKEEP_MINIFORGE_DIR/envs/embodied/bin/python}")")"
         export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
         ;;
       studio) prefix="$ZKEEP_MINIFORGE_DIR/envs/zekeep-studio" ;;
@@ -50,6 +57,13 @@ esac
 if [[ -n "${prefix:-}" && ! -x "$prefix/bin/python" ]]; then
   printf '环境未安装：%s；请按 README 对应章节准备。\n' "$prefix" >&2
   exit 1
+fi
+# OpenPI uses a uv virtual environment on top of the Conda Python and FFmpeg.
+if [[ "$prefix" == "$ZKEEP_WS/third_party/openpi/.venv" ]]; then
+  export PATH="$ZKEEP_MINIFORGE_DIR/envs/openpi/bin:$PATH"
+  export LD_LIBRARY_PATH="$ZKEEP_MINIFORGE_DIR/envs/openpi/lib"
+  source "$prefix/bin/activate"
+  exec "$@"
 fi
 case "$profile" in
   base|ros) exec "$@" ;;

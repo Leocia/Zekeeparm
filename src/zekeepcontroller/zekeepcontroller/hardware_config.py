@@ -226,6 +226,9 @@ def _add_runtime_config(data: dict[str, Any]) -> dict[str, Any]:
     arm_joints = _arm_joint_names(data)
     n = len(arm_joints)
     gravity_config = data.get("gravity_compensation", {}) or {}
+    transition_duration = float(gravity_config.get("transition_duration", 0.0))
+    if not math.isfinite(transition_duration) or transition_duration < 0.0:
+        raise ValueError("gravity_compensation.transition_duration must be finite and nonnegative")
     control_config = data.get("control", {}) or {}
     arm_control_mode = _arm_control_mode(data)
     gravity_feedforward = control_config.get("gravity_feedforward", {}) or {}
@@ -263,6 +266,27 @@ def _add_runtime_config(data: dict[str, Any]) -> dict[str, Any]:
     pos_vel_vlim = (
         _validate_pos_vel_config(data) if arm_control_mode == "posvel" else None
     )
+    mit_ki = _runtime_vector(control_config.get("mit_ki", 0.0), n, "control.mit_ki")
+    integral_limit = _runtime_vector(
+        control_config.get("mit_integral_tau_limit", 0.0),
+        n, "control.mit_integral_tau_limit",
+    )
+    torque_limit = _runtime_vector(
+        gravity_config.get("tau_limit", float("inf")), n,
+        "gravity_compensation.tau_limit",
+    )
+    torque_rate_limit = _runtime_vector(
+        gravity_config.get("tau_rate_limit", float("inf")), n,
+        "gravity_compensation.tau_rate_limit",
+    )
+    for gain, cap, limit, rate in zip(
+        mit_ki, integral_limit, torque_limit, torque_rate_limit,
+    ):
+        if not all(math.isfinite(value) and value >= 0.0 for value in (gain, cap)):
+            raise ValueError("MIT integral gains and limits must be finite and nonnegative")
+        if gain > 0.0 and not (math.isfinite(limit) and 0.0 < cap <= limit
+                               and math.isfinite(rate) and rate > 0.0):
+            raise ValueError("MIT integral correction requires finite torque and positive rate limits")
 
     data["_runtime"] = {
         "control": {
@@ -272,9 +296,12 @@ def _add_runtime_config(data: dict[str, Any]) -> dict[str, Any]:
             "gravity_feedforward_mask": [name in ff_joints for name in arm_joints],
             "mit_kp": _control_gain(data, arm_joints, control_config, "mit_kp", "kp"),
             "mit_kd": _control_gain(data, arm_joints, control_config, "mit_kd", "kd"),
+            "mit_ki": mit_ki,
+            "mit_integral_tau_limit": integral_limit,
             "pos_vel_vlim": pos_vel_vlim,
         },
         "gravity_compensation": {
+            "transition_duration": transition_duration,
             "kp": _gravity_gain(data, arm_joints, gravity_config, "kp"),
             "kd": _gravity_gain(data, arm_joints, gravity_config, "kd"),
             "tau_scale": _runtime_vector(
@@ -290,16 +317,8 @@ def _add_runtime_config(data: dict[str, Any]) -> dict[str, Any]:
                 n,
                 "gravity_compensation.tau_scale_positive",
             ),
-            "tau_limit": _runtime_vector(
-                gravity_config.get("tau_limit", float("inf")),
-                n,
-                "gravity_compensation.tau_limit",
-            ),
-            "tau_rate_limit": _runtime_vector(
-                gravity_config.get("tau_rate_limit", float("inf")),
-                n,
-                "gravity_compensation.tau_rate_limit",
-            ),
+            "tau_limit": torque_limit,
+            "tau_rate_limit": torque_rate_limit,
         }
     }
     return data

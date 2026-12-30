@@ -10,7 +10,9 @@ import numpy as np
 import pinocchio as pin
 import yaml
 
-_cfg_dir = Path(__file__).resolve().parents[2] / "config"
+from .._paths import ASSET_ROOT
+
+_cfg_dir = ASSET_ROOT / "config"
 _project_root = _cfg_dir.parent
 
 _hw_cfg_cache: dict | None = None

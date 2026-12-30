@@ -4,30 +4,105 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 
 from .transforms import pose6d_to_mat4
 
 
+class PlacementSafetyError(ValueError):
+    """Placement must not start; raised before any robot motion."""
+
+
+class PlacementNotEnabledError(PlacementSafetyError):
+    """place.enabled is false for this installation."""
+
+
+class UnmappedPlacementClassError(PlacementSafetyError):
+    """The detected class has no taught placement target."""
+
+
 def resolve_joint_placement_target(
     place_cfg: dict[str, Any], class_name: str = "", *, target_name: str = "",
 ) -> tuple[str, np.ndarray]:
-    """Select a taught class target, falling back only for unmapped classes."""
-    name = target_name or (place_cfg.get("class_targets") or {}).get(class_name.strip().lower())
+    """Select a taught placement target for a class or an explicit name.
+
+    An unmapped class is an error. Even the original fixed point must be
+    selected by name through ``named_joint_targets_rad``. Callers must resolve this
+    before starting motion so the error stops the cycle with the arm
+    still at its current pose.
+    """
+    class_targets = place_cfg.get("class_targets") or {}
+    name = target_name or class_targets.get(class_name.strip().lower())
     if name is None:
-        name = "fixed_joint"
-        values = place_cfg.get("joint_target_rad", ())
-    else:
-        targets = place_cfg.get("named_joint_targets_rad") or {}
-        if name not in targets:
-            raise ValueError(f"unknown placement target: {name}")
-        values = targets[name]
+        mapped = ", ".join(sorted(class_targets)) or "(none)"
+        raise UnmappedPlacementClassError(
+            f"no placement target mapped for class {class_name.strip()!r}; "
+            f"mapped classes: {mapped}. Refusing to use a default placement "
+            "point. Teach a target on site, add it to "
+            "place.named_joint_targets_rad and map the class in "
+            "place.class_targets, then retry."
+        )
+    targets = place_cfg.get("named_joint_targets_rad") or {}
+    if name not in targets:
+        raise ValueError(f"unknown placement target: {name}")
+    values = targets[name]
     target = np.asarray(values, dtype=np.float64)
     if target.shape != (6,) or not np.all(np.isfinite(target)):
         raise ValueError(f"placement target {name} must contain six finite joint angles")
     return name, target.copy()
+
+
+def validate_placement_before_motion(
+    place_cfg: dict[str, Any], class_name: str = "",
+) -> tuple[str, np.ndarray]:
+    """Check placement is enabled and the class is mapped, before motion.
+
+    Returns ``(place_name, joint_target)`` for display/confirmation and
+    later execution. Raises PlacementNotEnabledError or
+    UnmappedPlacementClassError (both PlacementSafetyError) without any
+    robot having moved.
+    """
+    if not place_cfg.get("enabled", False):
+        raise PlacementNotEnabledError(
+            "fixed placement is disabled (place.enabled=false). Verify each "
+            "place.named_joint_targets_rad target on site under supervision, "
+            "check place.class_targets, then set place.enabled=true in "
+            "config/default.yaml and restart."
+        )
+    return resolve_joint_placement_target(place_cfg, class_name)
+
+
+def confirm_placement(
+    category: str,
+    place_name: str,
+    input_fn: Callable[[str], str] = input,
+    print_fn: Callable[..., None] = print,
+) -> bool:
+    """Show category + placement point and ask for terminal confirmation.
+
+    Only an explicit ``y``/``yes`` confirms. ``n``/``q``/empty/anything
+    else, EOF (closed stdin) and Ctrl+C all cancel, so a missing or
+    unattended terminal can never authorise motion. Pure with respect to
+    the robot: inject ``input_fn``/``print_fn`` in offline tests.
+    """
+    print_fn(
+        f"[Confirm] target class: {category or '(unclassified)'}; "
+        f"placement point: {place_name}"
+    )
+    try:
+        answer = input_fn(
+            "[Confirm] grasp and place there? Type y to execute, "
+            "n/q to cancel this cycle: "
+        )
+    except (EOFError, KeyboardInterrupt):
+        print_fn("[Confirm] no terminal input; cycle cancelled, no motion.")
+        return False
+    if str(answer).strip().lower() in ("y", "yes"):
+        return True
+    print_fn("[Confirm] cancelled by operator; no motion.")
+    return False
 
 
 @dataclass(frozen=True)

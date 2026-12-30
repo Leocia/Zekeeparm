@@ -14,6 +14,10 @@ def generate_launch_description():
 
     sim:=true  启动 MoveIt 仿真栈、RViz、ros2_control fake/demo 控制器。
     sim:=false 启动连接真实 ZekeepController 的 MoveIt 栈，要求硬件控制节点已运行。
+
+    auto_start 默认 false（仿真与真机都一样）：不显式传 auto_start:=true
+    就只启动节点、不自动执行取放。真机自动执行须同时显式传
+    sim:=false auto_start:=true，且驱动须已用 motion_authorized:=true 启动。
     """
     return LaunchDescription(
         [
@@ -29,8 +33,13 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "auto_start",
-                default_value="true",
-                description="Run task automatically after node startup",
+                default_value="false",
+                description=(
+                    "Run the pick-and-place task automatically after node "
+                    "startup. Default false for both sim and real hardware; "
+                    "pass auto_start:=true explicitly to auto-run (with "
+                    "sim:=false this moves the real arm)"
+                ),
             ),
             OpaqueFunction(function=_launch_setup),
         ]

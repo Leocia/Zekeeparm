@@ -12,7 +12,7 @@ requires-python = ">=3.10,<3.13"
 dependencies = [
     "lerobot==0.4.4",
     "lerobot-robot-seeed-b601==1.0.0",
-    "motorbridge==0.4.9",
+    "motorbridge==0.6.1",
     "pyserial==3.5",
     "PyYAML>=6,<7",
 ]

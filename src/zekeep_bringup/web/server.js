@@ -149,7 +149,7 @@ function requestHandler(req, res) {
       joints: [
         { name: 'joint1', min: -2.58, max: 2.58, home: 0, maxVelocity: 1.5 },
         { name: 'joint2', min: 0, max: 3.7, home: 0, maxVelocity: 1.5 },
-        { name: 'joint3', min: -0.01, max: 3.7, home: 0, maxVelocity: 1.5 },
+        { name: 'joint3', min: 0.00, max: 3.7, home: 0, maxVelocity: 1.5 },
         { name: 'joint4', min: -1.57, max: 1.57, home: 0, maxVelocity: 1.5 },
         { name: 'joint5', min: -1.57, max: 1.57, home: 0, maxVelocity: 1.5 },
         { name: 'joint6', min: -1.57, max: 1.57, home: 0, maxVelocity: 1.5 }
@@ -166,9 +166,9 @@ function requestHandler(req, res) {
         name: 'gripper',
         motorId: '0x07',
         closedMeters: 0,
-        openMeters: 0.07,
+        openMeters: 0.062,
         motorOpenRadians: 1.3,
-        urdfFingerTravelMeters: 0.035,
+        urdfFingerTravelMeters: 0.031,
         rosService: '/zekeep/gripper/set'
       }
     });

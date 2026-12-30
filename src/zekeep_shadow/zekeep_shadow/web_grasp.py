@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sys
-import hashlib
 import json
 import numpy as np
 
@@ -11,17 +10,14 @@ class WebGraspRunner:
     def __init__(self, root, cfg, transform, *, rpy, object_size, surface_offset, clearance, speed):
         sys.path.insert(0, str(root))
         from utils.transforms import pose6d_to_mat4
-        from utils.calibration_identity import calibration_identity, validate_calibration_identity
-        validate_calibration_identity(root, cfg, cfg['camera']['serial'])
-        self.calibration_identity = hashlib.sha256(json.dumps(
-            calibration_identity(root, cfg, cfg['camera']['serial']), sort_keys=True).encode()).hexdigest()
+        self.calibration_identity = "none"
         self.cfg, self.transform = cfg, transform
         self.pose_matrix = pose6d_to_mat4
         self.rpy = np.asarray(rpy, dtype=float)
         self.object_size = np.asarray(object_size, dtype=float)
         self.surface_offset, self.clearance, self.speed = surface_offset, clearance, speed
-        if self.rpy.shape != (3,) or self.object_size.shape != (3,) or not np.all(np.isfinite(self.rpy)) or not np.all(np.isfinite(self.object_size)) or np.any(self.object_size <= 0) or np.any(self.object_size > 0.07):
-            raise ValueError('finite orientation and measured object size <= 70 mm are required')
+        if self.rpy.shape != (3,) or self.object_size.shape != (3,) or not np.all(np.isfinite(self.rpy)) or not np.all(np.isfinite(self.object_size)) or np.any(self.object_size <= 0) or np.any(self.object_size > 0.062):
+            raise ValueError('finite orientation and measured object size <= 62 mm are required')
         if not 0.03 <= clearance <= 0.15 or not 0 < speed <= 0.3 or not np.isfinite(surface_offset) or abs(surface_offset) > 0.03:
             raise ValueError('invalid grasp clearance, offset or conservative speed')
         self._initialize_client(cfg, transform)

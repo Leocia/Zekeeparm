@@ -307,7 +307,7 @@ class UrdfGripperCollisionModel:
             package_dirs=package_dirs,
         )
         q = pin.neutral(model)
-        half_opening = float(np.clip(0.5 * open_width_m, 0.0, 0.035))
+        half_opening = float(np.clip(0.5 * open_width_m, 0.0, 0.031))
         for joint_name in ("gripper_joint", "right_joint"):
             joint_id = model.getJointId(joint_name)
             if joint_id <= 0:

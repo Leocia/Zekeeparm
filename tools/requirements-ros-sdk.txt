@@ -3,7 +3,8 @@ numpy==1.26.4
 scipy==1.15.3
 transforms3d==0.4.2
 pin==3.9.0
-motorbridge==0.5.1
+motorbridge==0.6.1
+ufca-ik==0.2.2
 meshcat==0.3.2
 PyYAML==6.0.2
 matplotlib==3.10.0
@@ -13,4 +14,9 @@ empy==3.3.4
 lark==1.1.9
 Jinja2==3.1.6
 typeguard==4.4.4
+psutil>=5.9
+h5py>=3.10
+omegaconf>=2.3
+pyserial>=3.5
+PyQt5==5.15.11
 pynput==1.8.1

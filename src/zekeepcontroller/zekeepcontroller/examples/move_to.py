@@ -16,6 +16,8 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import JointState
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 
+from zekeepcontroller.examples.log_format import format_log
+
 _NAMESPACE = "zekeep"
 _ARM_JOINT_NAMES = tuple(f"joint{index}" for index in range(1, 7))
 
@@ -33,12 +35,14 @@ class DemoMoveTo(Node):
         joint_name: str | None,
         joint_position: float | None,
         duration: float,
+        full_precision: bool = False,
     ) -> None:
         super().__init__("move_to")
         self._target_positions = target_positions
         self._joint_name = joint_name
         self._joint_position = joint_position
         self._duration = max(float(duration), 0.1)
+        self._full_precision = full_precision
         self._latest_joint_state: JointState | None = None
         self._last_feedback_log = 0.0
 
@@ -82,9 +86,8 @@ class DemoMoveTo(Node):
         result_future = goal_handle.get_result_async()
         rclpy.spin_until_future_complete(self, result_future)
         result = result_future.result().result
-        self.get_logger().info(
-            f"error_code={result.error_code} message={result.error_string}"
-        )
+        message = f"error_code={result.error_code} message={result.error_string}"
+        self.get_logger().info(format_log(message, self._full_precision))
         return result.error_code == FollowJointTrajectory.Result.SUCCESSFUL
 
     def _wait_for_joint_state(self, timeout_sec: float = 5.0) -> bool:
@@ -108,10 +111,10 @@ class DemoMoveTo(Node):
         point.time_from_start = _duration_msg(self._duration)
         trajectory.points = [point]
 
-        self.get_logger().info(
-            "moving joints to "
-            + ", ".join(f"{name}={value:+.3f}" for name, value in zip(joint_names, target))
+        target_text = ", ".join(
+            f"{name}={float(value):+}" for name, value in zip(joint_names, target)
         )
+        self.get_logger().info(format_log(f"moving joints to {target_text}", self._full_precision))
         return trajectory
 
     def _arm_joint_state(self) -> tuple[list[str], np.ndarray]:
@@ -165,10 +168,8 @@ class DemoMoveTo(Node):
         self._last_feedback_log = now
         actual = feedback_msg.feedback.actual.positions
         if actual:
-            self.get_logger().info(
-                "actual="
-                + ", ".join(f"{value:+.3f}" for value in actual)
-            )
+            actual_text = ", ".join(f"{value:+}" for value in actual)
+            self.get_logger().info(format_log(f"actual={actual_text}", self._full_precision))
 
 
 def _parse_args() -> argparse.Namespace:
@@ -180,6 +181,7 @@ def _parse_args() -> argparse.Namespace:
         help="absolute 6-axis joint target positions in radians",
     )
     parser.add_argument("--duration", type=float, default=2.0)
+    parser.add_argument("--full-precision", action="store_true", help="show full precision in logs")
     parser.add_argument(
         "--joint",
         help="single joint name, for example joint3",
@@ -200,11 +202,12 @@ def main() -> None:
         joint_name=args.joint,
         joint_position=args.position,
         duration=args.duration,
+        full_precision=args.full_precision,
     )
     try:
         ok = node.run()
     except Exception as exc:
-        node.get_logger().error(str(exc))
+        node.get_logger().error(format_log(str(exc), args.full_precision))
         ok = False
     finally:
         node.destroy_node()

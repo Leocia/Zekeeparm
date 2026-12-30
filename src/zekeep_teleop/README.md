@@ -4,7 +4,7 @@
 
 本目录随 `Zekeeparm_ws` 统一维护，保留独立的 Python/LeRobot 环境。
 `COLCON_IGNORE` 将其排除在 ROS 构建之外；无需启动 ROS 或 MoveIt。
-不要将本项目依赖安装进 `.venv-ros`，两者使用不同版本的 `motorbridge`。
+不要将本项目完整依赖安装进 `.venv-ros`；遥操作与 ROS 保留独立 Python 环境。
 
 ## 硬件与软件基线
 
@@ -20,7 +20,7 @@
 - 已验证主臂方向：`[1, 1, 1, -1, -1, 1, 1]`
 
 本包及采集器保持原有角度制、主从映射和启动零位标定。ROS/视觉/网页的
-J1 ±2.58 rad、J2 0–3.7 rad、J3 -0.01–3.7 rad 及六轴 `-1` 方向不覆盖本包配置。
+J1 ±2.58 rad、J2 0–3.7 rad、J3 0.00–3.7 rad 及六轴 `-1` 方向不覆盖本包配置。
 
 当前关节映射如下。角度为已经完成实机验证的程序动作范围，不要用未经上机验证的标称角度覆盖。
 
@@ -32,7 +32,7 @@ J1 ±2.58 rad、J2 0–3.7 rad、J3 -0.01–3.7 rad 及六轴 `-1` 方向不覆�
 | 004 | wrist_flex | 004 | -89.95°～89.95° |
 | 005 | wrist_yaw | 005 | -89.95°～89.95° |
 | 006 | wrist_roll | 006 | -89.95°～89.95° |
-| 007 | gripper | 007 | 0°～85.94°（从臂侧反向） |
+| 007 | gripper | 007 | 0°～74.48°（从臂侧反向） |
 
 主臂舵机 002/003 对应从臂 CAN 002/003。沿用这两个物理关节已验证的 `+1` 方向；原主臂 ID 002 的肘关节比例系数现在属于 ID 003。
 
@@ -76,7 +76,7 @@ python -m pip install -e .
 
 - `lerobot==0.4.4`
 - `lerobot-robot-seeed-b601==1.0.0`
-- `motorbridge==0.4.9`
+- `motorbridge==0.6.1`
 - `pyserial==3.5`
 
 确认安装结果：
@@ -158,6 +158,8 @@ conda activate lerobot
 cd "$ZKEEP_WS/src/zekeep_teleop"
 zhongling-teleoperate --config_path=configs/zhongling_b601_teleop.yaml
 ```
+
+主臂目标在输出前使用 40 ms 时间常数的一阶平滑，按实际调用间隔计算，抑制读数跳变；随后仍执行原有速度与单步限幅。会增加少量跟随延迟；`teleop.smoothing_time_constant_s: 0` 可关闭。零位、方向及运动范围保持原配置。
 
 必须使用本项目提供的 `zhongling-teleoperate`。该入口启用后台主臂读取，并在不显示相机时跳过从臂 observation 轮询，以保持低延迟控制。
 

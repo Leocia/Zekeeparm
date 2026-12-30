@@ -1,16 +1,16 @@
-"""Interactive terminal entry point for DeepSeek-planned Zekeep tasks."""
+"""Interactive conversational terminal assistant for Zekeeparm."""
 
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 import json
 import math
+import readline  # Enable editable Unicode input in the terminal.
 
 import rclpy
 
+from .agent import ConversationalAgent, format_tool_call
 from .deepseek import DeepSeekPlanner
-from .planner import plan_as_dict
 from .robot import RobotTools
 from .web_network import llm_network
 
@@ -27,9 +27,9 @@ OBJECT_NAMES = {
 def _same_box(left, right):
     if left is None or right is None:
         return False
-    intersection = max(0, min(left[2], right[2])-max(left[0], right[0])) * max(0, min(left[3], right[3])-max(left[1], right[1]))
-    union = (left[2]-left[0])*(left[3]-left[1]) + (right[2]-right[0])*(right[3]-right[1]) - intersection
-    return union > 0 and intersection/union > .8
+    intersection = max(0, min(left[2], right[2]) - max(left[0], right[0])) * max(0, min(left[3], right[3]) - max(left[1], right[1]))
+    union = (left[2] - left[0]) * (left[3] - left[1]) + (right[2] - right[0]) * (right[3] - right[1]) - intersection
+    return union > 0 and intersection / union > .8
 
 
 def _describe_detections(raw):
@@ -59,7 +59,10 @@ def _describe_detections(raw):
                 or box[2] <= box[0] or box[3] <= box[1]):
             box = None
         hits = item.get('hits', 0)
-        rows.append(dict(name=OBJECT_NAMES.get(name.strip().lower(), '其他物体'), bbox=box,
+        raw_name = name.strip()
+        zh_name = OBJECT_NAMES.get(raw_name.lower())
+        display_name = f'{zh_name} ({raw_name})' if zh_name else raw_name
+        rows.append(dict(name=display_name, bbox=box,
                          confidence=confidence, hits=hits if type(hits) is int and hits >= 0 else 0,
                          uncertain=confidence < .5))
     objects = []
@@ -72,50 +75,81 @@ def _describe_detections(raw):
             match['uncertain'] = True
     if not objects:
         return '没有有效识别记录，暂时无法判断画面中有什么。'
-    counts = Counter(item['name'] for item in objects)
-    uncertain = Counter(item['name'] for item in objects if item['uncertain'])
+    counts = {}
+    uncertain = {}
+    for item in objects:
+        counts[item['name']] = counts.get(item['name'], 0) + 1
+        if item['uncertain']:
+            uncertain[item['name']] = uncertain.get(item['name'], 0) + 1
     window = data.get('observation_window_s')
     scope = f'最近 {window:g} 秒内' if type(window) in (int, float) and math.isfinite(window) and window > 0 else '当前画面'
     lines = [f'{scope}识别到 {len(objects)} 个物体：']
     for name, count in counts.items():
         note = ''
-        if uncertain[name]:
-            note = '（识别待确认）' if uncertain[name] == count else f'（其中 {uncertain[name]} 个识别待确认）'
+        u_count = uncertain.get(name, 0)
+        if u_count:
+            note = '（识别待确认）' if u_count == count else f'（其中 {u_count} 个识别待确认）'
         lines.append(f'- {name}：{count} 个{note}')
     lines.append('以上是相机识别结果，可能漏检或误识别。')
     return '\n'.join(lines)
 
 
+def _format_tool_result(tool: str, raw: str) -> str:
+    if tool == 'detect_blocks':
+        return _describe_detections(raw)
+    return raw
+
+
 def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--namespace", default="zekeep")
-    parser.add_argument("--timeout", type=float, default=30.0, help="DeepSeek API 超时秒数")
-    parser.add_argument("--dry-run", action="store_true", help="只生成计划，不调用 ROS")
-    parser.add_argument("task", nargs="*", help="可选的一次性任务；省略则进入交互模式")
+    parser.add_argument("--timeout", type=float, default=30.0, help="LLM API 超时秒数")
+    parser.add_argument("--dry-run", action="store_true", help="模拟对话与工具调用，不连接 ROS")
+    parser.add_argument(
+        "--authorize-motion",
+        action="store_true",
+        help="显式授权实机运动并允许自动启动驱动/MoveIt；默认不授权",
+    )
+    parser.add_argument(
+        "--confirm",
+        action="store_true",
+        help="对写操作逐条要求人工输入 yes 确认（默认授权后直接对话执行）",
+    )
+    parser.add_argument("task", nargs="*", help="可选的一次性指令；省略则进入多轮对话")
     return parser.parse_args()
 
 
-def _run_task(planner, robot, task: str, dry_run: bool) -> bool:
-    plan = planner.plan(task)
-    if dry_run or not plan.steps or any(step.tool != 'detect_blocks' for step in plan.steps):
-        print(json.dumps(plan_as_dict(plan), ensure_ascii=False, indent=2))
-    if not plan.steps:
-        print("未生成可执行动作。")
-        return False
-    if dry_run:
-        print("dry-run：未调用 ROS。")
-        return True
-    if plan.requires_confirmation and input("输入 yes 执行：").strip() != "yes":
-        print("已取消。")
-        return False
-    try:
-        for step in plan.steps:
-            result = robot.execute(step.tool, step.arguments)
-            print(_describe_detections(result) if step.tool == 'detect_blocks' else f"[{step.tool}] {result}")
-    except (Exception, KeyboardInterrupt):
-        robot.stop_best_effort()
-        raise
-    return True
+def _prompt_confirm(name: str, arguments: dict) -> bool:
+    answer = input(f"即将执行 {format_tool_call(name, arguments)}，输入 yes 确认：").strip()
+    return answer == "yes"
+
+
+def _build_agent(planner, robot, *, authorize_motion: bool, dry_run: bool, confirm: bool) -> ConversationalAgent:
+    def on_tool_start(name, arguments):
+        print(f"  → {format_tool_call(name, arguments)}", flush=True)
+
+    def on_tool_end(name, arguments, result, is_error):
+        mark = "✗" if is_error else "✓"
+        summary = result.splitlines()[0] if result else ""
+        print(f"  {mark} {name}: {summary}", flush=True)
+
+    return ConversationalAgent(
+        planner,
+        robot,
+        authorize_motion=authorize_motion,
+        dry_run=dry_run,
+        confirm_callback=_prompt_confirm if confirm else None,
+        on_tool_start=on_tool_start,
+        on_tool_end=on_tool_end,
+        result_formatter=_format_tool_result,
+    )
+
+
+def _run_turn(agent: ConversationalAgent, text: str) -> bool:
+    result = agent.ask(text)
+    if result.reply:
+        print(f"\n助手> {result.reply}\n")
+    return bool(result.reply or result.tool_calls)
 
 
 @llm_network()
@@ -129,27 +163,43 @@ def main() -> None:
     robot = None
     if not args.dry_run:
         rclpy.init()
-        robot = RobotTools(args.namespace, autostart=True)
+        robot = RobotTools(args.namespace, autostart=args.authorize_motion)
+        if args.authorize_motion and not args.task:
+            robot.prewarm_vision()
+
+    agent = _build_agent(
+        planner,
+        robot,
+        authorize_motion=args.authorize_motion,
+        dry_run=args.dry_run,
+        confirm=args.confirm,
+    )
     exit_code = 0
     try:
         if args.task:
-            if not _run_task(
-                planner, robot, " ".join(args.task), args.dry_run
-            ):
+            if not _run_turn(agent, " ".join(args.task)):
                 exit_code = 1
         else:
-            print("输入任务；exit 退出。LLM 不会自动使能机械臂。")
+            mode = "dry-run" if args.dry_run else ("直接执行（已授权运动）" if args.authorize_motion else "仅只读查询（未授权运动）")
+            if args.confirm and not args.dry_run:
+                mode += " + 逐条确认"
+            print(f"Zekeep 助手已就绪 [{mode}] | 模型: {planner.model}")
+            print("直接用自然语言对话；输入 /reset 清空记忆，exit 退出。")
             while args.dry_run or rclpy.ok():
                 try:
-                    task = input("任务> ").strip()
+                    task = input("你> ").strip()
                 except EOFError:
                     break
                 if task in {"exit", "quit"}:
                     break
+                if task == "/reset":
+                    agent.reset()
+                    print("已清空对话记忆。")
+                    continue
                 if not task:
                     continue
                 try:
-                    _run_task(planner, robot, task, args.dry_run)
+                    _run_turn(agent, task)
                 except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
                     print(f"失败: {exc}")
                     exit_code = 1
@@ -161,7 +211,8 @@ def main() -> None:
     finally:
         if robot is not None:
             robot.destroy_node()
-            rclpy.shutdown()
+            if rclpy.ok():
+                rclpy.shutdown()
     raise SystemExit(exit_code)
 
 

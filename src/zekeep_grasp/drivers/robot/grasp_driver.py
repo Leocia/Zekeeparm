@@ -11,7 +11,7 @@ GraspDriver:
   open_gripper(): open to a requested jaw distance.
   grasp(): close with force control and report object contact.
   release_gripper(): open and return the gripper to closed rest.
-  get_gripper_state(): return cached position, velocity, and torque.
+  get_gripper_state(): return recent position, velocity, and torque feedback.
   get_tcp_pose(): return the current TCP pose as a 4x4 matrix.
 """
 
@@ -32,8 +32,8 @@ _CAMERAWS_ROOT = Path(__file__).resolve().parents[2]
 _REBOT_REPO_NAME = "zekeeparm_SDK"
 _DEFAULT_REBOT_REPO = _CAMERAWS_ROOT.parents[1] / _REBOT_REPO_NAME
 
-GRIPPER_MAX_DISTANCE_M = 0.070 * 1.35 / 1.45
-GRIPPER_OPEN_POSITION_RAD = 1.35
+GRIPPER_MAX_DISTANCE_M = 0.062  # measured jaw opening at 1.30 rad
+GRIPPER_OPEN_POSITION_RAD = 1.30
 
 
 def gripper_distance_to_motor_position(
@@ -52,7 +52,7 @@ def gripper_distance_to_motor_position(
     if not 0.0 <= distance <= max_distance:
         raise ValueError("gripper opening exceeds the authorized range")
     if not 0.0 <= close_position_rad < open_position_rad <= GRIPPER_OPEN_POSITION_RAD:
-        raise ValueError("gripper motor mapping must be within [0, 1.35] rad")
+        raise ValueError("gripper motor mapping must be within [0, 1.30] rad")
     ratio = distance / max_distance
     return float(
         close_position_rad
@@ -232,6 +232,7 @@ def install_arm_joint_mapping(
     arm_group.send_pos_vel = MethodType(mapped_group_send_pos_vel, arm_group)
     arm_group.send_mit = MethodType(mapped_group_send_mit, arm_group)
     arm_group.send_vel = MethodType(mapped_group_send_vel, arm_group)
+    arm._rebot_joint_mapping = mapping
     arm._rebot_joint_mapping_installed = True
     return mapping
 
@@ -282,7 +283,7 @@ def selected_arm_config(
     direct SDK route may explicitly select ``mit`` or ``posvel``.
     """
     selected_hardware_yaml(repo_root)
-    mode = "posvel" if controller_mode is None else str(controller_mode).lower()
+    mode = "mit" if controller_mode is None else str(controller_mode).lower()
     if mode not in ("mit", "posvel"):
         raise ValueError("controller_mode must be 'mit' or 'posvel'")
     return SelectedArmConfig(arm_type="dm", controller_mode=mode)
@@ -294,6 +295,7 @@ class GraspDriver:
     _STATE_POSITION = "position"
     _STATE_CLOSING = "closing"
     _STATE_HOLDING = "holding"
+    _STATE_WAIT_HOLD = "wait_hold"
 
     def __init__(
         self,
@@ -346,7 +348,7 @@ class GraspDriver:
         motion_sign = 1.0 if bool(gcfg.get("counterclockwise")) else -1.0
         self._angle_open = -motion_sign * abs(float(gcfg["angle_open"]))
         if not np.isfinite(self._angle_open) or not 0.0 < self._angle_open <= GRIPPER_OPEN_POSITION_RAD:
-            raise ValueError("gripper angle_open must be within (0, 1.35] rad")
+            raise ValueError("gripper angle_open must be within (0, 1.30] rad")
         self._tau_max = abs(float(gcfg["tau_max"]))
         self._open_sign = 1.0 if self._angle_open >= 0.0 else -1.0
         self._close_sign = motion_sign
@@ -373,6 +375,8 @@ class GraspDriver:
         self._kd_close = 0.5
         self._stall_vel = 0.05
         self._startup_dist = 0.30
+        # Feedback older than this must not drive contact/arrival decisions.
+        self._gripper_state_max_age_s = 0.2
         self._state_lock = threading.Lock()
         self._state = self._STATE_IDLE
         self._target_pos = 0.0
@@ -381,16 +385,16 @@ class GraspDriver:
         self._hold_torque = self._default_force
         self._position_reached = True
         self._grasp_result: Optional[bool] = None
-        self._last_gripper_state: Optional[tuple[float, float, float]] = None
 
     def start(self) -> None:
         """Start the SDK arm controller and let this driver own the gripper."""
         if getattr(self._controller, "_running", False):
+            self._ensure_running()
             return
 
         self._controller._has_gripper = False
         self._arm.connect()
-        q_now = self.read_stable_arm_positions()
+        self.read_stable_arm_positions()
         self._gripper_motor = self._gripper_group._mm[self._gripper_name]
         if self._arm_group:
             if self._controller._arm_control_mode == "mit":
@@ -405,21 +409,52 @@ class GraspDriver:
 
         if not self._gripper_group.mode_mit():
             raise RuntimeError("gripper mode switch failed; refusing to enable")
-        if self._arm_group:
-            self._arm_group.enable()
-        self._gripper_group.enable()
-        self._prime_arm_target(q_now)
-        self._prime_gripper_state()
-        self._arm.start_control_loop(self._loop_cb)
-        self._controller._running = True
+        # enable() may return None on success (only an explicit False is a
+        # failure) or raise after partially enabling a group, so record each
+        # group before calling it and roll back in reverse order on failure.
+        enable_attempted = []
+        try:
+            self._prime_arm_target()
+            self._prime_gripper_state()
+            if self._arm_group:
+                enable_attempted.append(self._arm_group)
+                if self._arm_group.enable() is False:
+                    raise RuntimeError("arm enable failed")
+            enable_attempted.append(self._gripper_group)
+            if self._gripper_group.enable() is False:
+                raise RuntimeError("gripper enable failed")
+            self._arm.start_control_loop(self._loop_cb)
+            self._controller._running = True
+        except BaseException as startup_error:
+            self._controller._running = False
+            rollback_errors = []
+            try:
+                self._arm.stop_control_loop()
+                if self._arm.control_loop_active:
+                    rollback_errors.append("control loop did not stop")
+            except Exception as exc:
+                rollback_errors.append(f"stop control loop: {exc}")
+            for group in reversed(enable_attempted):
+                try:
+                    if group.disable() is False:
+                        raise RuntimeError("disable rejected")
+                except Exception as exc:
+                    rollback_errors.append(f"{group.name} disable: {exc}")
+            if rollback_errors:
+                raise RuntimeError(
+                    f"grasp startup failed: {startup_error}; rollback unconfirmed: "
+                    + "; ".join(rollback_errors)
+                ) from startup_error
+            raise
 
     def _loop_cb(self, r: Any, dt: float) -> None:
         self._controller._loop_cb(r, dt)
         self.gripper_tick(dt)
 
     def _ensure_running(self) -> None:
-        if not getattr(self._controller, "_running", False):
-            raise RuntimeError("GraspDriver is not started; call grasp_driver.start() first")
+        if (not self._controller._running or not self._arm.control_loop_active
+                or self._arm.control_loop_error is not None):
+            raise RuntimeError(f"GraspDriver control loop is inactive: {self._arm.control_loop_error}")
 
     def _send_gripper_mit(
         self,
@@ -453,7 +488,13 @@ class GraspDriver:
         max_span = float("inf")
 
         while time.monotonic() < deadline:
-            q_now = self._arm.get_state(request_feedback=True)[0][: self._n]
+            try:
+                q_now = self._arm.get_state(request_feedback=True)[0][: self._n]
+            except RuntimeError as exc:
+                missing = [str(exc)]
+                samples.clear()
+                time.sleep(max(0.0, sample_interval))
+                continue
             missing = []
             for name in self._joint_mapping.names:
                 motor = self._arm._motor_map.get(name)
@@ -501,15 +542,57 @@ class GraspDriver:
                     self._grasp_result = None
                 return
             time.sleep(0.02)
+        raise RuntimeError("Fresh gripper feedback unavailable during startup")
 
     def _read_gripper_state_cached(self) -> Optional[tuple[float, float, float]]:
+        """Read feedback with its actual reception age; never refresh a cached timestamp."""
         if self._gripper_motor is None:
-            return self._last_gripper_state
-        st = self._gripper_motor.get_state()
-        if st is None:
-            return self._last_gripper_state
-        self._last_gripper_state = (float(st.pos), float(st.vel), float(st.torq))
-        return self._last_gripper_state
+            return None
+        try:
+            snapshot = self._gripper_motor.get_state_snapshot()
+            if (snapshot is None or snapshot.state is None
+                    or not 0.0 <= snapshot.feedback_age_s <= self._gripper_state_max_age_s):
+                return None
+            st = snapshot.state
+            allowed_status = (1,) if self._controller._running else (0, 1)
+            if int(st.status_code) not in allowed_status:
+                return None
+            state = (float(st.pos), float(st.vel), float(st.torq))
+            return state if np.all(np.isfinite(state)) else None
+        except Exception:
+            return None
+
+    def _describe_gripper_feedback(self) -> str:
+        if self._gripper_motor is None:
+            return "motor=None"
+        try:
+            snapshot = self._gripper_motor.get_state_snapshot()
+        except Exception as exc:
+            return f"snapshot_err={exc!r}"
+        if snapshot is None or snapshot.state is None:
+            return f"snapshot={snapshot!r}"
+        st = snapshot.state
+        age = getattr(snapshot, "feedback_age_s", None)
+        running = getattr(self._controller, "_running", None)
+        loop_active = getattr(self._arm, "control_loop_active", None)
+        loop_err = getattr(self._arm, "control_loop_error", None)
+        return (
+            f"driver_state={self._state} running={running} loop_active={loop_active} "
+            f"loop_err={loop_err!r} age={age} max_age={self._gripper_state_max_age_s} "
+            f"status={getattr(st, 'status_code', None)} fault={getattr(st, 'fault_code', None)} "
+            f"pos={getattr(st, 'pos', None)} torq={getattr(st, 'torq', None)} "
+            f"t_mos={getattr(st, 't_mos', None)} t_rotor={getattr(st, 't_rotor', None)}"
+        )
+
+    def _request_gripper_feedback(self) -> None:
+        if self._gripper_group is None:
+            return
+        request_feedback = getattr(self._gripper_group, "_request_feedback", None)
+        if callable(request_feedback):
+            try:
+                request_feedback()
+            except Exception:
+                pass
 
     def _wait_gripper_state(
         self,
@@ -520,6 +603,10 @@ class GraspDriver:
         while time.monotonic() < deadline:
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("gripper command cancelled: control client disconnected")
+            state = self._read_gripper_state_cached()
+            if state is not None:
+                return state
+            self._request_gripper_feedback()
             state = self._read_gripper_state_cached()
             if state is not None:
                 return state
@@ -539,18 +626,48 @@ class GraspDriver:
             self._position_reached = False
             self._grasp_result = None
 
-    def hold_current(self) -> None:
+    def hold_current(self, timeout: float = 0.5) -> None:
         """Freeze position motion while preserving an existing contact hold."""
         with self._state_lock:
             if self._state == self._STATE_HOLDING:
                 return
             state = self._read_gripper_state_cached()
-            if state is None or not np.all(np.isfinite(state)):
-                raise RuntimeError("cannot hold gripper: feedback unavailable")
-            self._target_pos = float(state[0])
-            self._state = self._STATE_POSITION
-            self._position_reached = True
+            if state is not None:
+                self._target_pos = float(state[0])
+                self._state = self._STATE_POSITION
+                self._position_reached = True
+                self._grasp_result = None
+                return
+            # Immediately stop any closing/position rush while refreshing feedback.
+            self._state = self._STATE_WAIT_HOLD
+            self._position_reached = False
             self._grasp_result = None
+
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            self._request_gripper_feedback()
+            state = self._read_gripper_state_cached()
+            if state is not None:
+                with self._state_lock:
+                    if self._state == self._STATE_HOLDING:
+                        return
+                    self._target_pos = float(state[0])
+                    self._state = self._STATE_POSITION
+                    self._position_reached = True
+                    self._grasp_result = None
+                    return
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+
+        with self._state_lock:
+            diag = self._describe_gripper_feedback()
+            self._state = self._STATE_WAIT_HOLD
+            self._position_reached = False
+            self._grasp_result = None
+        raise RuntimeError(
+            f"cannot confirm gripper hold: feedback unavailable ({diag})"
+        )
 
     def _wait_until(
         self,
@@ -560,6 +677,7 @@ class GraspDriver:
     ) -> bool:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            self._ensure_running()
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("gripper command cancelled: control client disconnected")
             if predicate():
@@ -591,8 +709,15 @@ class GraspDriver:
                     self._position_reached = True
 
             elif state == self._STATE_CLOSING:
-                command = (0.0, 0.0, 0.0, self._kd_close, self._close_torque)
-                if pos_vel_torq is not None:
+                if pos_vel_torq is None:
+                    # Feedback expired: stop squeezing blind. Damping only,
+                    # no contact/arrival decision, until fresh feedback
+                    # returns or the grasp wait times out / is cancelled.
+                    command = (
+                        self._contact_pos, 0.0, 0.0, self._kd_close, 0.0,
+                    )
+                else:
+                    command = (0.0, 0.0, 0.0, self._kd_close, self._close_torque)
                     pos, vel, torque = pos_vel_torq
                     self._contact_pos = pos
                     moved = abs(pos - self._start_pos) >= self._startup_dist
@@ -613,12 +738,20 @@ class GraspDriver:
                         self._grasp_result = True
                         command = (pos, 0.0, self._kp_move, self._kd_move, self._hold_torque)
 
+            elif state == self._STATE_WAIT_HOLD:
+                if pos_vel_torq is None:
+                    command = (0.0, 0.0, 0.0, self._kd_close, 0.0)
+                else:
+                    self._target_pos = pos_vel_torq[0]
+                    self._state = self._STATE_POSITION
+                    command = (self._target_pos, 0.0, self._kp_move, self._kd_move, 0.0)
+
             elif state == self._STATE_HOLDING:
                 command = (self._target_pos, 0.0, self._kp_move, self._kd_move, self._hold_torque)
 
-        if command is not None:
-            pos, vel, kp, kd, tau = command
-            self._send_gripper_mit(pos, vel=vel, kp=kp, kd=kd, tau=tau)
+            if command is not None:
+                pos, vel, kp, kd, tau = command
+                self._send_gripper_mit(pos, vel=vel, kp=kp, kd=kd, tau=tau)
 
     def open_gripper(
         self,
@@ -667,15 +800,23 @@ class GraspDriver:
             self._position_reached = False
             self._grasp_result = None
 
-        if not self._wait_until(
-            self._grasp_done,
-            timeout,
-            cancel_event=cancel_event,
-        ):
+        try:
+            grasp_done = self._wait_until(
+                self._grasp_done,
+                timeout,
+                cancel_event=cancel_event,
+            )
+        except BaseException:
+            with self._state_lock:
+                if self._state in (self._STATE_CLOSING, self._STATE_POSITION):
+                    self._state = self._STATE_WAIT_HOLD
+                    self._position_reached = False
+                self._grasp_result = None
+            raise
+        if not grasp_done:
             with self._state_lock:
                 if self._grasp_result is None:
-                    self._target_pos = self._contact_pos
-                    self._state = self._STATE_POSITION
+                    self._state = self._STATE_WAIT_HOLD
                     self._position_reached = False
                     self._grasp_result = False
 

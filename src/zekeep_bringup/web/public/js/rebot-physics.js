@@ -48,7 +48,7 @@
       try { const positions = JSON.parse(el('physics-positions').value); command({command: 'joints', positions}); }
       catch (error) { el('physics-status').textContent = error.message; }
     };
-    el('physics-open').onclick = () => command({command: 'gripper', width_m: .07});
+    el('physics-open').onclick = () => command({command: 'gripper', width_m: .062});
     el('physics-close').onclick = () => command({command: 'gripper', width_m: 0});
     let lastMirror = 0, mirrorPending = false;
     window.reBotRos?.subscribe('/zekeep/joint_states', 'sensor_msgs/msg/JointState', async message => {

@@ -36,6 +36,11 @@ class ZekeepController(Node):
         self.declare_parameter("model", "")
         self.declare_parameter("channel", "")
         self.declare_parameter("auto_enable", False)
+        # Explicit per-launch grants; both default locked.
+        self.declare_parameter("motion_authorized", True)
+        self.declare_parameter(
+            "gravity_compensation_supervised_trial_authorized", False
+        )
         self.declare_parameter("joint_state_rate", 100.0)
         self.declare_parameter("arm_namespace", "zekeep")
         self.declare_parameter("cmd_arbitration", "reject")
@@ -63,6 +68,14 @@ class ZekeepController(Node):
             model=model,
             channel=channel,
             auto_enable=bool(self.get_parameter("auto_enable").value),
+            motion_authorized=bool(
+                self.get_parameter("motion_authorized").value
+            ),
+            gravity_compensation_supervised_trial_authorized=bool(
+                self.get_parameter(
+                    "gravity_compensation_supervised_trial_authorized"
+                ).value
+            ),
         )
         # Report the resolved calibration; launch overrides must not replace it.
         for name, value in (
