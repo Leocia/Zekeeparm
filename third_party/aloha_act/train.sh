@@ -16,9 +16,9 @@ python3 train.py \
     --kl_weight 10 \
     --chunk_size 30 \
     --hidden_dim 512 \
-    --batch_size 16 \
+    --batch_size 8 \
     --dim_feedforward 3200 \
-    --num_epochs 10000 \
+    --num_epochs 4000 \
     --lr 2e-5 \
     --seed 0 \
     "$@"
